@@ -1,0 +1,45 @@
+SCAN & GRADE - Phase 1
+======================
+
+WHAT'S IN HERE
+  site/     The tool itself. These are the files that go on GitHub.
+  try it/   A practice set with no real students in it:
+              - the pilot worksheet's key file
+              - a fake Period 3 scan (8 invented students, 32 pages, one sheet fed upside down on purpose)
+              - a fake roster (10 names; 2 of them hand nothing in)
+
+PUT IT ON GITHUB (one time)
+  1. Make a NEW repository (for example "scan-and-grade"). Keep it separate from the classroom suite.
+  2. Upload everything inside the "site" folder, including the "lib" folder.
+  3. Settings > Pages > Deploy from a branch > main, / (root) > Save.
+  4. After a minute or two the tool is at  https://YOUR-USERNAME.github.io/scan-and-grade/
+  Nothing gets installed on the school computer; it runs in the browser.
+  (It also works by double-clicking site/index.html from a folder, if you ever need that.)
+
+TRY IT WITH THE PRACTICE SET
+  1. Setup: "Choose key file" > pick the key.json in "try it".
+  2. Setup: name the period "Period 3", paste the names from the fake roster, press Add period.
+  3. Scans & names: load "Fake Period 3 scan.pdf". Takes about 10 seconds.
+  4. Match the names: type a first name, press Enter, and it jumps to the next paper.
+  5. Grade: bubbles are already marked. Use F / H / N, C, 1-6 and the arrow keys for the rest.
+  6. Gradebook report: names in roster order, two-decimal points, percent, letter grade, Missing rows.
+
+PRIVACY
+  Scans, names and grades never leave the computer you're using. Nothing is uploaded anywhere.
+  Your work is saved in this browser automatically. "Save backup" downloads a small file
+  (grades and name matches only, no scans) to carry to your other computer. There, use
+  "Load backup", then load the same scan PDF again in step 2. Names and grades come back.
+
+USE THE SAME BROWSER on each computer (for example, always Chrome). Each browser keeps its own copy.
+
+ROSTERS
+  Paste names in the same order as your Synergy gradebook. "Last, First" or "First Last" both work.
+  Extra columns copied from Synergy (like ID numbers) are ignored.
+
+WHAT PHASE 1 DOES NOT DO YET
+  - Print-back onto the papers (Phase 2, using the copier calibration from your test)
+  - Reading handwriting: names, fill-ins, grouping identical answers, keyword suggestions (Phase 3)
+  Until then, fill-in and written answers start yellow for you to score.
+
+NEW WORKSHEETS
+  Each worksheet needs its own key file. Claude makes it along with the worksheet PDF.
