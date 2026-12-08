@@ -1,0 +1,171 @@
+/* Phase 2: print-back files, marked digital copies, and copier calibration.
+   Coordinates: "canonical" = points on the worksheet as designed (y down from the top);
+   "paper" = points on the scanned sheet; "print" = where to tell the copier to print. */
+const PrintBack = (() => {
+  const { PDFDocument, StandardFonts, rgb } = PDFLib;
+  const S = Vision.S, IN = 72;
+
+  const inv = ([a, b, c, d, e, f]) => { const det = a * d - b * c; return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det]; };
+  const ap = ([a, b, c, d, e, f], x, y) => [a * x + c * y + e, b * x + d * y + f];
+  const hex = h => { const n = parseInt(h.slice(1), 16); return rgb((n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255); };
+  const safe = s => String(s).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+
+  // canonical point -> paper point for one scanned page (M maps scan px -> canonical px)
+  const toPaper = (Minv, x, y) => { const [px, py] = ap(Minv, x * S, y * S); return [px / S, py / S]; };
+
+  /* ---------- layout: what to draw on one worksheet page, in canonical points ---------- */
+  function layoutPage(key, page, data, font, bold) {
+    const H = key.pageSize[1], [lx0, lx1] = key.teacherLane, lc = (lx0 + lx1) / 2, laneW = lx1 - lx0 - 6, items = [];
+    const qs = key.questions.filter(q => q.page === page);
+    qs.forEach((q, i) => {
+      const m = data.marks[q.n]; if (!m) return;
+      const top = H - q.box[3];
+      const next = qs[i + 1] ? H - qs[i + 1].box[3] : H - 0.95 * IN;
+      items.push({ k: 'mark', lvl: m.lvl, x: lc - 9, y: top + 8, pts: m.ptsText });
+      if (m.comments.length) {
+        const lines = [];
+        for (const c of m.comments) {
+          let line = '';
+          for (const w of safe(c).split(' ')) {
+            const t = line ? line + ' ' + w : w;
+            if (font.widthOfTextAtSize(t, 6) > laneW && line) { lines.push(line); line = w; } else line = t;
+          }
+          if (line) lines.push(line);
+        }
+        const room = Math.max(1, Math.floor((next - (top + 21) - 2) / 7));
+        items.push({ k: 'comment', x: lx0 + 3, y: top + 21, lines: lines.slice(0, room) });
+      }
+    });
+    if (page === key.gradeBox.page && data.score) {
+      const [gx0, gy0, gx1] = key.gradeBox.box, base = H - (gy0 + 13);
+      items.push({ k: 'text', s: data.score, x: gx0 + 0.6 * IN, y: base, size: 13, bold: true, align: 'right' });
+      items.push({ k: 'text', s: data.letter, x: gx1 - 0.24 * IN, y: base, size: 14, bold: true, align: 'center' });
+    }
+    if (data.tag) items.push({ k: 'text', s: safe(data.tag), x: lc, y: H - 1.0 * IN, size: 5.5, bold: false, align: 'center', faint: true });
+    return items;
+  }
+
+  /* ---------- draw items through a backend; place(x,y) maps canonical -> output points (y down) ---------- */
+  function drawItems(items, place, B) {
+    for (const it of items) {
+      const [x, y] = place(it.x, it.y);
+      if (it.k === 'mark') {
+        if (it.lvl === 1) { B.line(x - 5, y, x - 2, y + 3.5, 1.6); B.line(x - 2, y + 3.5, x + 5, y - 5, 1.6); }
+        else if (it.lvl === 0) { B.line(x - 4, y - 4, x + 4, y + 4, 1.6); B.line(x - 4, y + 4, x + 4, y - 4, 1.6); }
+        else B.text('½', x, y + 4, 12, true, 'center');
+        B.text(it.pts, x + 9, y + 3, 8, true, 'left');
+      } else if (it.k === 'comment') it.lines.forEach((l, i) => B.text(l, x, y + i * 7, 6, false, 'left'));
+      else B.text(it.s, x, y, it.size, it.bold, it.align, it.faint);
+    }
+  }
+  function pdfBackend(page, font, bold, color, H) {
+    return {
+      line: (x1, y1, x2, y2, w) => page.drawLine({ start: { x: x1, y: H - y1 }, end: { x: x2, y: H - y2 }, thickness: w, color, lineCap: 1 }),
+      text: (s, x, y, size, isBold, align, faint) => {
+        const f = isBold ? bold : font, w = f.widthOfTextAtSize(s, size);
+        const dx = align === 'right' ? -w : align === 'center' ? -w / 2 : 0;
+        page.drawText(s, { x: x + dx, y: H - y, size, font: f, color, opacity: faint ? 0.7 : 1 });
+      },
+    };
+  }
+  function canvasBackend(ctx, scale, color) {
+    return {
+      line: (x1, y1, x2, y2, w) => { ctx.strokeStyle = color; ctx.lineWidth = w * scale; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x1 * scale, y1 * scale); ctx.lineTo(x2 * scale, y2 * scale); ctx.stroke(); },
+      text: (s, x, y, size, isBold, align) => { ctx.fillStyle = color; ctx.font = `${isBold ? 'bold ' : ''}${size * scale}px Helvetica, Arial, sans-serif`; ctx.textAlign = align; ctx.fillText(s, x * scale, y * scale); },
+    };
+  }
+
+  async function fonts(doc) { return [await doc.embedFont(StandardFonts.Helvetica), await doc.embedFont(StandardFonts.HelveticaBold)]; }
+
+  /* ---------- print-back passes ----------
+     sheets: [{ front: entry|null, back: entry|null }] in stack order; entry = { M, page, data } */
+  async function buildPass(key, sheets, side, calib, color) {
+    const doc = await PDFDocument.create(), [font, bold] = await fonts(doc), [W, H] = key.pageSize;
+    const Cinv = inv(calib[side]), col = hex(color);
+    const list = side === 'front' ? sheets : sheets.slice().reverse();
+    for (const sh of list) {
+      const page = doc.addPage([W, H]), e = sh[side];
+      if (!e) continue;   // blank page keeps the stack in step
+      const Minv = inv(e.M);
+      const place = (x, y) => { const [px, py] = toPaper(Minv, x, y); return ap(Cinv, px, py); };
+      drawItems(layoutPage(key, e.page, e.data, font, bold), place, pdfBackend(page, font, bold, col, H));
+    }
+    return doc.save();
+  }
+
+  /* ---------- marked digital copy of one student's paper ---------- */
+  async function digitalCopy(key, pdf, entries, color, title) {
+    const doc = await PDFDocument.create(), [font, bold] = await fonts(doc); doc.setTitle(safe(title));
+    for (const e of entries) {
+      const pg = await pdf.getPage(e.pdfIndex), vp = pg.getViewport({ scale: 100 / 72 });
+      const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+      await pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+      const jpg = await doc.embedJpg(await (await fetch(c.toDataURL('image/jpeg', 0.8))).arrayBuffer());
+      const W = vp.width * 72 / 100, H = vp.height * 72 / 100, page = doc.addPage([W, H]), flip = e.M[0] < 0;
+      // a sheet that went through the scanner upside down is turned right side up in the copy
+      if (flip) page.drawImage(jpg, { x: W, y: H, width: W, height: H, rotate: PDFLib.degrees(180) });
+      else page.drawImage(jpg, { x: 0, y: 0, width: W, height: H });
+      const Minv = inv(e.M), place = (x, y) => { const [px, py] = toPaper(Minv, x, y); return flip ? [W - px, H - py] : [px, py]; };
+      drawItems(layoutPage(key, e.page, e.data, font, bold), place, pdfBackend(page, font, bold, hex(color), H));
+    }
+    return doc.save();
+  }
+
+  /* ---------- on-screen preview: scan page with marks ---------- */
+  async function preview(key, pdf, e, color, canvas) {
+    const pg = await pdf.getPage(e.pdfIndex), vp = pg.getViewport({ scale: 1.25 });
+    canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+    const ctx = canvas.getContext('2d'), flip = e.M[0] < 0, W = vp.width / 1.25, H = vp.height / 1.25;
+    if (flip) ctx.setTransform(-1, 0, 0, -1, canvas.width, canvas.height);
+    await pg.render({ canvasContext: ctx, viewport: vp }).promise; ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const tmp = await PDFDocument.create(), [font, bold] = await fonts(tmp), Minv = inv(e.M);
+    const place = (x, y) => { const [px, py] = toPaper(Minv, x, y); return flip ? [W - px, H - py] : [px, py]; };
+    drawItems(layoutPage(key, e.page, e.data, font, bold), place, canvasBackend(ctx, 1.25, color));
+  }
+
+  /* ---------- calibration ---------- */
+  const GRID = []; for (const y of [1.2, 5.5, 9.8]) for (const x of [1.0, 4.25, 7.5]) GRID.push([x * IN, y * IN]);
+  const MARK = { front: [2.3 * IN, 1.2 * IN], back: [6.2 * IN, 1.2 * IN] };
+  async function calibrationSheet() {
+    const doc = await PDFDocument.create(), [font, bold] = await fonts(doc), W = 612, H = 792, k = rgb(0, 0, 0);
+    for (const side of ['front', 'back']) {
+      const p = doc.addPage([W, H]);
+      for (const [x, y] of GRID.concat([MARK[side]])) p.drawRectangle({ x: x - 4, y: H - y - 4, width: 8, height: 8, color: k });
+      const t = side === 'front' ? 'CALIBRATION  -  PASS 1 (FRONT)' : 'CALIBRATION  -  PASS 2 (BACK)';
+      p.drawText(t, { x: W / 2 - bold.widthOfTextAtSize(t, 16) / 2, y: H / 2 + 60, size: 16, font: bold, color: k });
+      const sub = 'Print this page the same way you print back onto worksheets.';
+      p.drawText(sub, { x: W / 2 - font.widthOfTextAtSize(sub, 10) / 2, y: H / 2 + 42, size: 10, font, color: k });
+    }
+    return doc.save();
+  }
+  function fit(pairs) {   // least-squares affine intended -> seen
+    const solve = (rows, b) => {   // normal equations for 3 unknowns
+      const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], v = [0, 0, 0];
+      rows.forEach((r, i) => { for (let j = 0; j < 3; j++) { v[j] += r[j] * b[i]; for (let k = 0; k < 3; k++) A[j][k] += r[j] * r[k]; } });
+      const det = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+      const D = det(A); return [0, 1, 2].map(c => det(A.map((row, i) => row.map((x, j) => j === c ? v[i] : x))) / D);
+    };
+    const rows = pairs.map(([[x, y]]) => [x, y, 1]);
+    const [a, c, e] = solve(rows, pairs.map(p => p[1][0])), [b, d, f] = solve(rows, pairs.map(p => p[1][1]));
+    return [a, b, c, d, e, f];
+  }
+  async function measureCalibration(pdf) {
+    const out = {}, notes = [];
+    for (let i = 1; i <= Math.min(pdf.numPages, 4); i++) {
+      const dots = await Vision.findDots(await pdf.getPage(i));
+      if (dots.length < 7) continue;
+      const near = (p, r) => dots.filter(d => Math.hypot(d[0] - p[0], d[1] - p[1]) < r).sort((a, b) => Math.hypot(a[0] - p[0], a[1] - p[1]) - Math.hypot(b[0] - p[0], b[1] - p[1]))[0];
+      const side = near(MARK.front, 0.6 * IN) ? 'front' : near(MARK.back, 0.6 * IN) ? 'back' : null;
+      if (!side || out[side]) continue;
+      const pairs = GRID.concat([MARK[side]]).map(p => [p, near(p, 0.6 * IN)]).filter(p => p[1]);
+      if (pairs.length < 7) continue;
+      const C = fit(pairs), err = pairs.map(([p, s]) => { const q = ap(C, ...p); return Math.hypot(q[0] - s[0], q[1] - s[1]); });
+      out[side] = C.map(v => +v.toFixed(5));
+      const off = Math.max(...pairs.map(([p]) => { const q = ap(C, ...p); return Math.hypot(q[0] - p[0], q[1] - p[1]); }));
+      notes.push(`${side === 'front' ? 'Fronts' : 'Backs'}: uncorrected, marks would land up to ${(off / IN).toFixed(2)}" off; after correction, within ${(Math.max(...err) / IN).toFixed(3)}".`);
+    }
+    return { calib: out, notes };
+  }
+
+  return { buildPass, digitalCopy, preview, calibrationSheet, measureCalibration, safe };
+})();

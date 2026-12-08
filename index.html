@@ -25,6 +25,7 @@
     <button role="tab" data-tab="scans" aria-selected="false">2 · Scans &amp; names</button>
     <button role="tab" data-tab="grade" aria-selected="false">3 · Grade</button>
     <button role="tab" data-tab="report" aria-selected="false">4 · Gradebook report</button>
+    <button role="tab" data-tab="print" aria-selected="false">5 · Print back</button>
   </nav>
 </header>
 
@@ -47,6 +48,17 @@
         <div id="periodList"></div>
       </div>
     </div>
+    <div class="card">
+      <h2>Handwriting reader</h2>
+      <p class="small">A small handwriting model that runs on this computer. It reads names, fill-ins and written answers and makes suggestions; nothing is sent anywhere. You need it once per computer (and per browser).</p>
+      <p id="readerStatus" class="small"></p>
+      <div class="row">
+        <button class="btn main rbtn" id="dlReader">Download reader (internet)</button>
+        <label class="btn rbtn">Load reader file<input type="file" id="readerFile" accept=".zip" hidden></label>
+        <button class="btn" id="saveReader">Save reader file</button>
+      </div>
+      <p class="small">If the school network blocks the download: download at home, press "Save reader file", bring that file to school and use "Load reader file".</p>
+    </div>
     <div class="card" id="keyCard" hidden>
       <div class="row between"><h2>Key review</h2><div class="row"><button class="btn" id="split">Split 100 evenly</button><span class="small" id="keyTotal"></span></div></div>
       <p class="small">Edits regrade every paper. Keywords and thresholds are stored now and used when the handwriting reader arrives in Phase 3.</p>
@@ -64,6 +76,7 @@
   <section id="tab-scans" class="pad page" hidden>
     <div class="bar"><span class="small">Period</span><div class="seg periodSeg"></div></div>
     <div class="card" id="scanCard"></div>
+    <p class="small" id="ocrLine"></p>
     <div id="matchArea"></div>
   </section>
 
@@ -84,7 +97,7 @@
           <div class="keys">
             <kbd>← →</kbd><span>Previous / next answer</span>
             <kbd>↑ ↓</kbd><span>Previous / next question</span>
-            <kbd>Enter</kbd><span>Accept the bubble reading</span>
+            <kbd>Enter</kbd><span>Accept the suggestion</span>
             <kbd>F</kbd><span>Full credit</span>
             <kbd>H</kbd><span>Half credit</span>
             <kbd>N</kbd><span>No credit</span>
@@ -123,10 +136,52 @@
       </div>
     </div>
   </section>
+  <!-- PRINT BACK -->
+  <section id="tab-print" class="pad" hidden>
+    <div class="bar"><span class="small">Period</span><div class="seg periodSeg"></div></div>
+    <div class="rep">
+      <div>
+        <div class="card" id="printMain"></div>
+        <div class="card" id="pvWrap" hidden>
+          <div class="row between"><h2>Preview</h2><span><button class="btn" id="pvPrev">← Previous</button> <button class="btn" id="pvNext">Next →</button></span></div>
+          <p class="small" id="pvLabel"></p>
+          <canvas id="pvCanvas" class="pv"></canvas>
+          <p class="small">This is the scan with the marks drawn where they will print. On paper they land within about 1/32" of this once the copier is calibrated.</p>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h2>Your copier routine</h2>
+          <p class="small">Write down how you load and flip the stack, so the steps match your copier every time.</p>
+          <label class="small" for="noteLoad">Pass 1: how the stack goes in the main tray</label>
+          <input id="noteLoad" placeholder="e.g. Face down, top edge toward me">
+          <label class="small" for="noteFlip">Pass 2: how I flip the stack</label>
+          <input id="noteFlip" placeholder="e.g. Turn it over like a book page">
+          <label class="small" for="inkSel">Mark color</label>
+          <select id="inkSel"><option value="#b8322a">Red</option><option value="#1f4e9c">Blue</option><option value="#222222">Black</option></select>
+        </div>
+        <div class="card">
+          <h2>Copier calibration</h2>
+          <p class="small" id="calibSource"></p>
+          <ol class="steps small">
+            <li><button class="btn" id="calSheet">Download calibration sheet</button></li>
+            <li>Print page 1 onto a blank sheet through your normal Pass 1 routine. Flip it your normal way and print page 2 as Pass 2.</li>
+            <li>Scan that sheet 2-sided and load the scan here.</li>
+          </ol>
+          <div class="row"><label class="btn main">Load calibration scan<input type="file" id="calFile" accept="application/pdf,.pdf" hidden></label><button class="btn" id="calReset">Use Dec 7 test numbers</button></div>
+          <p class="small">Redo this if you change copiers, trays or how you print.</p>
+        </div>
+      </div>
+    </div>
+  </section>
 </main>
 <div class="toast" id="toast" role="status"></div>
 <script src="lib/pdf.min.js"></script>
+<script src="lib/pdf-lib.min.js"></script>
+<script src="lib/jszip.min.js"></script>
 <script src="vision.js"></script>
+<script src="printback.js"></script>
+<script src="reader.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

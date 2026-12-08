@@ -115,3 +115,12 @@ td input.num{width:80px;text-align:right}
 .toast.on{opacity:1}
 @media(max-width:1100px){.grade{grid-template-columns:170px minmax(0,1fr)}.side{grid-column:1/-1;position:static;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}}
 @media(max-width:800px){.cols,.rep{grid-template-columns:minmax(0,1fr)}.grade{grid-template-columns:minmax(0,1fr)}.rail{position:static;display:flex;overflow-x:auto}.qb{width:auto;flex:none}.qb .t{display:none}.tiles.wide{grid-template-columns:minmax(0,1fr)}}
+.steps{margin:10px 0;padding-left:22px;display:grid;gap:10px}
+.steps li{padding-left:4px}
+.pv{width:100%;height:auto;border:1px solid var(--line);border-radius:6px;background:#fff;display:block}
+label.small{display:block;margin-top:10px}
+.reads{font-size:12.5px;color:#5b4a3f;margin-top:4px;overflow-wrap:anywhere}
+.reads mark{background:#ffe08a;border-radius:3px;padding:0 2px}
+.mcard .reads{color:var(--soft)}
+.x{position:absolute;top:6px;right:8px;font:700 12px Poppins,sans-serif;background:#8e3b23;color:#fff;border-radius:9px;padding:0 7px}
+.btn:disabled{opacity:.5;cursor:default}

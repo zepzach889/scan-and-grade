@@ -114,12 +114,24 @@ const Vision = (() => {
     return n ? s / n / Math.max(1, bg) : 0;
   }
 
+  // mean darkness of a small box, nudged a few pixels around to allow for slight misalignment
+  function boxDark(G, bg, cx, cy, hw, hh) {
+    let best = 0;
+    for (let oy = -3; oy <= 3; oy += 1.5) for (let ox = -3; ox <= 3; ox += 1.5) {
+      let s = 0, n = 0;
+      for (let y = Math.round(cy + oy - hh); y <= cy + oy + hh; y++) for (let x = Math.round(cx + ox - hw); x <= cx + ox + hw; x++) {
+        if (x < 0 || y < 0 || x >= G.w || y >= G.h) continue; s += Math.max(0, bg - G.g[y * G.w + x]); n++;
+      }
+      if (n && s / n > best) best = s / n;
+    }
+    return best / Math.max(1, bg);
+  }
   function readTicks(G, key) {
     const t = key.ticks, H = key.pageSize[1], L = levels(G), vals = [];
-    for (let i = 0; i < 13; i++) vals.push(darknessAt(G, L.bg, (t.x0 + i * t.step + t.w / 2) * S, (H - t.y - t.h / 2) * S, 1.8));
-    const mx = Math.max(...vals), mn = Math.min(...vals);
-    if (mx - mn < 0.08) return null;
-    const bits = vals.map(v => v > (mx + mn) / 2 ? 1 : 0);
+    for (let i = 0; i < 13; i++) vals.push(boxDark(G, L.bg, (t.x0 + i * t.step + t.w / 2) * S, (H - t.y - t.h / 2) * S, t.w * S * 0.25, t.h * S * 0.25));
+    const mx = Math.max(...vals);
+    if (mx < 0.1) return null;
+    const bits = vals.map(v => v > 0.45 * mx ? 1 : 0);
     if (!(bits[0] && bits[1] && bits[12])) return null;
     const page = bits[2] * 8 + bits[3] * 4 + bits[4] * 2 + bits[5];
     const code = bits.slice(6, 12).reduce((a, b) => a * 2 + b, 0);
@@ -135,12 +147,36 @@ const Vision = (() => {
     return c.toDataURL('image/jpeg', 0.82);
   }
 
-  function readBubbles(G, key, q) {
-    const H = key.pageSize[1], L = levels(G), v = {};
-    for (const [letter, [cx, cy, r]] of Object.entries(q.bubbles)) v[letter] = darknessAt(G, L.bg, cx * S, (H - cy) * S, r * S * 0.55);
-    const mx = Math.max(...Object.values(v)), thr = Math.max(0.3, 0.55 * mx);
-    return Object.keys(v).filter(k => v[k] >= thr).join('+');
+  // darkness in a ring just outside the printed bubble (catches circled answers); skips the side facing the answer text
+  function ringAt(G, bg, cx, cy, r) {
+    let s = 0, n = 0; const r0 = r * 1.18, r1 = r * 1.62;
+    for (let y = Math.floor(cy - r1); y <= cy + r1; y++) for (let x = Math.floor(cx - r1); x <= cx + r1; x++) {
+      const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy);
+      if (d < r0 || d > r1 || x < 0 || y < 0 || x >= G.w || y >= G.h) continue;
+      if (dx > 0 && Math.abs(dy) < dx * 0.7) continue;
+      s += Math.max(0, bg - G.g[y * G.w + x]); n++;
+    }
+    return n ? s / n / Math.max(1, bg) : 0;
   }
+  function bubbleValues(G, key, q) {
+    const H = key.pageSize[1], L = levels(G), v = {};
+    for (const [letter, [cx, cy, r]] of Object.entries(q.bubbles)) {
+      const X = cx * S, Y = (H - cy) * S, R = r * S;
+      v[letter] = { fill: darknessAt(G, L.bg, X, Y, R * 0.6), ring: ringAt(G, L.bg, X, Y, R) };
+    }
+    return v;
+  }
+  function readBubbles(G, key, q) {
+    const v = bubbleValues(G, key, q), ks = Object.keys(v);
+    const med = a => { const b = a.slice().sort((x, y) => x - y); return (b[1] + b[2]) / 2; };
+    const fb = med(ks.map(k => v[k].fill)), rb = med(ks.map(k => v[k].ring));
+    const score = {};
+    for (const k of ks) score[k] = Math.max(v[k].fill - fb, (v[k].ring - rb) * 1.6);
+    const mx = Math.max(...Object.values(score));
+    if (mx < MIN_MARK) return '';
+    return ks.filter(k => score[k] >= Math.max(MIN_MARK, 0.5 * mx)).join('+');
+  }
+  const MIN_MARK = 0.07;
 
   // Render + align one PDF page. Returns {page, flipped, canvas} or {error}
   async function processPage(pdfPage, key) {
@@ -158,10 +194,44 @@ const Vision = (() => {
       const canvas = warp(scan, M, key), CG = grayOf(canvas), id = readTicks(CG, key);
       if (!id || id.code !== key.code || id.page < 1 || id.page > key.pageCount) continue;
       if ((id.page % 2 === 1) !== (h.side === 'front')) continue;
-      return { page: id.page, flipped: !!h.flipped, canvas, G: CG, corners: ks.length };
+      return { page: id.page, flipped: !!h.flipped, canvas, G: CG, corners: ks.length, M: M.map(v => +v.toFixed(6)) };
     }
     return { error: Object.keys(found).length < 2 ? 'Could not find the corner marks' : 'Could not read the page ID' };
   }
 
-  return { processPage, crop, readBubbles, DPI };
+  // Calibration: find the solid square dots printed on a blank sheet. Returns centres in points from the top-left.
+  async function findDots(pdfPage) {
+    const vp = pdfPage.getViewport({ scale: S });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    await pdfPage.render({ canvasContext: c.getContext('2d', { willReadFrequently: true }), viewport: vp }).promise;
+    const G = grayOf(c), L = levels(G), thr = L.bg - 0.45 * (L.bg - L.dark), seen = new Uint8Array(G.w * G.h), dots = [];
+    const side = 8 * S;   // dots are 8 pt squares
+    for (let y = 0; y < G.h; y += 2) for (let x = 0; x < G.w; x += 2) {
+      const i0 = y * G.w + x; if (seen[i0] || G.g[i0] >= thr) continue;
+      const st = [x, y]; seen[i0] = 1; let n = 0, sx = 0, sy = 0, minx = x, maxx = x, miny = y, maxy = y;
+      while (st.length) {
+        const cy = st.pop(), cx = st.pop(); n++; sx += cx; sy += cy;
+        if (cx < minx) minx = cx; if (cx > maxx) maxx = cx; if (cy < miny) miny = cy; if (cy > maxy) maxy = cy;
+        for (const [nx, ny] of [[cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]]) {
+          if (nx < 0 || ny < 0 || nx >= G.w || ny >= G.h) continue; const j = ny * G.w + nx;
+          if (seen[j] || G.g[j] >= thr) continue; seen[j] = 1; st.push(nx, ny);
+        }
+      }
+      const bw = maxx - minx + 1, bh = maxy - miny + 1;
+      if (bw > 0.6 * side && bw < 1.6 * side && bh > 0.6 * side && bh < 1.6 * side && n > 0.6 * bw * bh) dots.push([sx / n / S, sy / n / S]);
+    }
+    return dots;
+  }
+
+  // share of dark pixels in a box (to skip blank lines before handwriting reading)
+  function inkIn(G, key, box) {
+    const H = key.pageSize[1], [x0, y0, x1, y1] = box, L = levels(G), thr = L.bg - 0.45 * (L.bg - L.dark);
+    let n = 0, d = 0;
+    for (let y = Math.round((H - y1) * S); y < (H - y0) * S; y++) for (let x = Math.round(x0 * S); x < x1 * S; x++) {
+      if (x < 0 || y < 0 || x >= G.w || y >= G.h) continue; n++; if (G.g[y * G.w + x] < thr) d++;
+    }
+    return n ? d / n : 0;
+  }
+
+  return { processPage, crop, readBubbles, bubbleValues, findDots, inkIn, DPI, S };
 })();
