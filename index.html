@@ -51,6 +51,10 @@
     <div class="card">
       <h2>Handwriting reader</h2>
       <p class="small">A small handwriting model that runs on this computer. It reads names, fill-ins and written answers and makes suggestions; nothing is sent anywhere. You need it once per computer (and per browser).</p>
+      <div class="row">
+        <label class="small radio"><input type="radio" name="rmodel" value="standard"> Standard (about 250 MB, faster)</label>
+        <label class="small radio"><input type="radio" name="rmodel" value="large"> Large (roughly 1+ GB, slower, reads better)</label>
+      </div>
       <p id="readerStatus" class="small"></p>
       <div class="row">
         <button class="btn main rbtn" id="dlReader">Download reader (internet)</button>
@@ -58,6 +62,7 @@
         <button class="btn" id="saveReader">Save reader file</button>
       </div>
       <p class="small">If the school network blocks the download: download at home, press "Save reader file", bring that file to school and use "Load reader file".</p>
+      <label class="small check"><input type="checkbox" id="readWritten"> Read written answers and highlight lines with keywords</label>
     </div>
     <div class="card" id="keyCard" hidden>
       <div class="row between"><h2>Key review</h2><div class="row"><button class="btn" id="split">Split 100 evenly</button><span class="small" id="keyTotal"></span></div></div>

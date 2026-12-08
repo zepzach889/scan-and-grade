@@ -233,5 +233,52 @@ const Vision = (() => {
     return n ? d / n : 0;
   }
 
-  return { processPage, crop, readBubbles, bubbleValues, findDots, inkIn, DPI, S };
+  // Prepare handwriting for the reader. `core` is where the answer belongs; we look a little beyond it
+  // (writing often spills over box edges), erase ruled lines and box edges, keep only pen strokes whose
+  // centre sits in the core, trim to them and stretch the contrast. Returns { ink, url }.
+  function prep(G, key, core, grow = { t: 6, b: 9, l: 0, r: 0 }, pad = 8) {
+    const H = key.pageSize[1], [cx0, cy0, cx1, cy1] = core;
+    const X0 = Math.max(0, Math.round((cx0 - grow.l) * S)), Y0 = Math.max(0, Math.round((H - cy1 - grow.t) * S));
+    const X1 = Math.min(G.w, Math.round((cx1 + grow.r) * S)), Y1 = Math.min(G.h, Math.round((H - cy0 + grow.b) * S));
+    const w = X1 - X0, h = Y1 - Y0; if (w < 8 || h < 8) return { ink: false };
+    const px = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px[y * w + x] = G.g[(Y0 + y) * G.w + X0 + x];
+    const sorted = Array.from(px).sort((a, b) => a - b), bg = sorted[Math.floor(sorted.length * 0.85)], cut = bg - 40;
+    const ink = new Uint8Array(w * h); for (let i = 0; i < ink.length; i++) ink[i] = px[i] < cut ? 1 : 0;
+    const at = (x, y) => x >= 0 && y >= 0 && x < w && y < h && ink[y * w + x];
+    // erase long thin horizontal / vertical runs (ruled lines, box edges) but keep strokes that cross them
+    const erase = new Uint8Array(w * h), minH = Math.max(40, 0.3 * w), minV = Math.max(20, 0.6 * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w;) { if (!ink[y * w + x]) { x++; continue; } let e = x; while (e < w && ink[y * w + e]) e++;
+      if (e - x >= minH) for (let k = x; k < e; k++) if (!(at(k, y - 3) || at(k, y + 3))) erase[y * w + k] = 1; x = e; }
+    for (let x = 0; x < w; x++) for (let y = 0; y < h;) { if (!ink[y * w + x]) { y++; continue; } let e = y; while (e < h && ink[e * w + x]) e++;
+      if (e - y >= minV) for (let k = y; k < e; k++) if (!(at(x - 3, k) || at(x + 3, k))) erase[k * w + x] = 1; y = e; }
+    for (let i = 0; i < ink.length; i++) if (erase[i]) ink[i] = 0;
+    // pen strokes whose centre lies inside the core
+    const kx0 = (cx0 * S) - X0, kx1 = (cx1 * S) - X0, ky0 = (H - cy1) * S - Y0, ky1 = (H - cy0) * S - Y0;
+    const lab = new Int32Array(w * h), keep = new Uint8Array(w * h); let n = 0, bx0 = w, bx1 = -1, by0 = h, by1 = -1, id = 0;
+    for (let s0 = 0; s0 < ink.length; s0++) {
+      if (!ink[s0] || lab[s0]) continue; id++; const st = [s0], mem = []; lab[s0] = id; let sx = 0, sy = 0;
+      while (st.length) { const i = st.pop(), x = i % w, y = (i - x) / w; mem.push(i); sx += x; sy += y;
+        for (const j of [i - 1, i + 1, i - w, i + w]) { if (j < 0 || j >= ink.length || lab[j] || !ink[j]) continue; if ((j === i - 1 && x === 0) || (j === i + 1 && x === w - 1)) continue; lab[j] = id; st.push(j); } }
+      const mx = sx / mem.length, my = sy / mem.length;
+      let ax0 = w, ax1 = 0, ay0 = h, ay1 = 0; for (const i of mem) { const x = i % w, y = (i - x) / w; if (x < ax0) ax0 = x; if (x > ax1) ax1 = x; if (y < ay0) ay0 = y; if (y > ay1) ay1 = y; }
+      const flat = ay1 - ay0 <= 3 && ax1 - ax0 >= 6, edge = ax1 - ax0 <= 4 && ay1 - ay0 >= 0.5 * (ky1 - ky0) && (mx < kx0 + 6 || mx > kx1 - 6);   // leftover bits of lines and box sides
+      if (mem.length < 6 || flat || edge || mx < kx0 || mx > kx1 || my < ky0 || my > ky1) continue;
+      for (const i of mem) { keep[i] = 1; const x = i % w, y = (i - x) / w; n++; if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y; }
+    }
+    if (n < Math.max(25, 0.0015 * (kx1 - kx0) * (ky1 - ky0))) return { ink: false };
+    const darks = []; for (let i = 0; i < keep.length; i++) if (keep[i]) darks.push(px[i]);
+    darks.sort((a, b) => a - b); const dk = darks[Math.floor(darks.length * 0.05)], span = Math.max(20, bg - dk);
+    const cw = bx1 - bx0 + 1 + 2 * pad, ch = by1 - by0 + 1 + 2 * pad, c = document.createElement('canvas');
+    c.width = cw; c.height = ch; const ctx = c.getContext('2d'), im = ctx.createImageData(cw, ch);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      const sx = bx0 + x - pad, sy = by0 + y - pad, i = sy * w + sx; let v = 255;
+      if (sx >= 0 && sy >= 0 && sx < w && sy < h && keep[i]) v = Math.max(0, Math.min(255, Math.round(255 * (px[i] - dk) / span)));
+      const j = (y * cw + x) * 4; im.data[j] = im.data[j + 1] = im.data[j + 2] = v; im.data[j + 3] = 255;
+    }
+    ctx.putImageData(im, 0, 0);
+    return { ink: true, url: c.toDataURL('image/png') };
+  }
+
+  return { processPage, crop, readBubbles, bubbleValues, findDots, inkIn, prep, DPI, S };
 })();

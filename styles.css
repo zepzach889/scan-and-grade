@@ -124,3 +124,7 @@ label.small{display:block;margin-top:10px}
 .mcard .reads{color:var(--soft)}
 .x{position:absolute;top:6px;right:8px;font:700 12px Poppins,sans-serif;background:#8e3b23;color:#fff;border-radius:9px;padding:0 7px}
 .btn:disabled{opacity:.5;cursor:default}
+.hw{position:relative;margin-top:4px}
+.hw img{margin-top:0}
+.band{position:absolute;left:1%;right:1%;background:rgba(255,214,90,.38);border-radius:4px;mix-blend-mode:multiply;pointer-events:none}
+label.radio{display:flex;gap:6px;align-items:center;margin:0 12px 0 0}

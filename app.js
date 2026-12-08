@@ -20,6 +20,9 @@ const DEF_CALIB = { front: [0.95596, -0.00043, 0.0045, 0.96554, 11.94849, 15.487
 if (!S.calib) S.calib = JSON.parse(JSON.stringify(DEF_CALIB));
 if (!S.ink) S.ink = '#b8322a';
 if (!S.notes) S.notes = { load: '', flip: '' };
+if (!S.readerModel) S.readerModel = 'standard';
+if (S.readWritten === undefined) S.readWritten = true;
+if (S.ocrV !== 2) { S.periods.forEach(p => (p.papers || []).forEach(pp => delete pp.ocr)); S.ocrV = 2; }
 const ui = { tab: 'setup', pid: S.periods[0]?.id || null, qi: 0, filter: 'all', sel: 0, lastSel: {}, busy: false };
 
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('on'), 2200); }
@@ -59,23 +62,18 @@ function suggestion(q, paper) {
     return r === q.answer ? { c: 'green', lvl: 1, why: 'Bubbled ' + r + ', matches key' } : { c: 'red', lvl: 0, why: 'Bubbled ' + r + ', key is ' + q.answer };
   }
   const o = paper.ocr?.q?.[q.n];
-  if (o === undefined) return null;
+  if (o === undefined || typeof o !== 'object') return null;
+  if (o.blank) return { c: 'yellow', lvl: 0, why: 'Looks blank' };
   if (q.type === 'fill') {
-    const t = normWord(o);
-    if (!t) return { c: 'yellow', lvl: 0, why: 'Looks blank', read: '' };
-    const dist = list => list.map(w => [w, lev(t, normWord(w))]).sort((a, b) => a[1] - b[1])[0] || [null, 99];
-    const [aw, dA] = dist(q.accept), [bw, dB] = dist((q.bank || []).filter(w => !q.accept.some(a => normWord(a) === normWord(w))));
-    const tol = Math.max(2, Math.floor(t.length * 0.3));
-    if (dA === 0) return { c: 'green', lvl: 1, why: 'Reads "' + o + '", matches key', read: o };
-    if (dB <= 1 && dA >= 3) return { c: 'red', lvl: 0, why: 'Reads "' + o + '" (' + bw + ')', read: o };
-    if (dA <= tol && dA <= dB) return { c: 'yellow', lvl: 1, why: 'Reads "' + o + '", close to ' + aw, read: o };
-    return { c: 'yellow', lvl: 0, why: 'Reads "' + o + '"', read: o };
+    const ok = q.accept.some(w => normWord(w) === normWord(o.best)), sure = o.agree && o.margin > 0.25;
+    if (ok) return sure ? { c: 'green', lvl: 1, why: 'Looks like ' + o.best } : { c: 'yellow', lvl: 1, why: 'Probably ' + o.best + '; check the spelling' };
+    return sure ? { c: 'red', lvl: 0, why: 'Looks like ' + o.best } : { c: 'yellow', lvl: 0, why: 'Probably ' + o.best };
   }
-  const text = (Array.isArray(o) ? o : [o]).filter(Boolean).join(' ');
-  if (!text.trim()) return { c: 'yellow', lvl: 0, why: 'Looks blank', read: '' };
-  const hits = (q.keywords || []).filter(k => fuzzyHas(text, k));
-  const lvl = hits.length >= (q.full ?? 2) ? 1 : hits.length >= (q.half ?? 1) ? 0.5 : 0;
-  return { c: 'yellow', lvl, why: `Found ${hits.length} of ${q.keywords.length} keywords` + (hits.length ? ': ' + hits.join(', ') : ''), read: text, hits };
+  if (!S.readWritten || !o.lines) return null;
+  const hits = new Set(), hitLines = [];
+  for (const [l, t] of Object.entries(o.lines)) { const h = (q.keywords || []).filter(k => fuzzyHas(t, k)); h.forEach(k => hits.add(k)); if (h.length) hitLines.push(+l); }
+  const n = hits.size, lvl = n >= (q.full ?? 2) ? 1 : n >= (q.half ?? 1) ? 0.5 : 0;
+  return { c: 'yellow', lvl, why: n ? 'Found: ' + [...hits].join(', ') : 'No keywords found', hitLines };
 }
 function effective(pid, pi, q) {
   const g = grade(pid, pi, q.n); if (g && g.lvl !== null) return g.lvl;
@@ -210,19 +208,19 @@ async function processScan(p, file) {
       cur.pages.push(r.page);
       scanMap.push({ pi: papers.length - 1, page: r.page, M: r.M });
       if (r.page === key.nameBox.page) { const [x0, y0, x1, y1] = key.nameBox.box; curImg.name = Vision.crop(r.canvas, key, [x0 - 34, y0 - 2, x1 + 40, y1 + 12]); }
-      if (r.page === key.nameBox.page) { const [x0, y0, x1, y1] = key.nameBox.box, b = [x0, y0 - 2, x1, y1 + 9];
-        if (Vision.inkIn(r.G, key, b) > 0.004) jobs.push({ pi: papers.length - 1, kind: 'name', url: Vision.crop(r.canvas, key, b, 2) }); }
+      const pi = papers.length - 1, blankQ = n => ((cur.ocr = cur.ocr || { q: {} }).q[n] = { blank: true });
+      if (r.page === key.nameBox.page) { const [x0, y0, x1, y1] = key.nameBox.box, pr = Vision.prep(r.G, key, [x0 + 4, y0, x1, y1], { t: 10, b: 6, l: 0, r: 0 });
+        if (pr.ink) jobs.push({ pi, kind: 'name', url: pr.url }); }
       for (const q of key.questions.filter(q => q.page === r.page)) {
         curImg.q[q.n] = Vision.crop(r.canvas, key, q.box);
         if (q.type === 'mc') cur.reads[q.n] = Vision.readBubbles(r.G, key, q);
-        if (q.type === 'fill') { const [x0, y0, x1, y1] = q.box, b = [x0 + 12, y0 + 2, x1 - 3, y1 - 2];
-          if (Vision.inkIn(r.G, key, b) > 0.004) jobs.push({ pi: papers.length - 1, kind: 'fill', n: q.n, url: Vision.crop(r.canvas, key, b, 2) });
-          else (cur.ocr = cur.ocr || { q: {} }).q[q.n] = ''; }
+        if (q.type === 'fill') { const [x0, y0, x1, y1] = q.box, pr = Vision.prep(r.G, key, [x0 + 10, y0, x1 - 5, y1], { t: 6, b: 9, l: 0, r: 8 });
+          if (pr.ink) jobs.push({ pi, kind: 'fill', n: q.n, url: pr.url }); else blankQ(q.n); }
         if (q.type === 'written') {
           const [x0, y0, x1, y1] = q.box, LH = 0.31 * 72, nl = Math.max(1, Math.round((y1 - y0 - 0.12 * 72) / LH)), mine = [];
-          for (let l = 0; l < nl; l++) { const top = y1 - l * LH + 2, b = [x0 + 4, top - LH - 5, x1 - 4, top];
-            if (Vision.inkIn(r.G, key, b) > 0.006) mine.push({ pi: papers.length - 1, kind: 'line', n: q.n, line: l, url: Vision.crop(r.canvas, key, b, 1) }); }
-          if (mine.length) { mine[mine.length - 1].last = true; jobs.push(...mine); } else (cur.ocr = cur.ocr || { q: {} }).q[q.n] = [];
+          for (let l = 0; l < nl; l++) { const top = y1 - l * LH, pr = Vision.prep(r.G, key, [x0 + 3, top - LH, x1 - 3, top], { t: 8, b: 8, l: 0, r: 0 });
+            if (pr.ink) mine.push({ pi, kind: 'line', n: q.n, line: l, url: pr.url }); }
+          if (!mine.length) blankQ(q.n); else if (S.readWritten) { mine[mine.length - 1].last = true; jobs.push(...mine); }
         }
       }
       await new Promise(res => setTimeout(res, 0));
@@ -256,7 +254,7 @@ function renderMatch() {
       return `<div class="mcard${st ? ' done' : ''}" data-pi="${i}"><div class="small">Paper ${i + 1}${pp.flags.length ? ' · <span class="flag">' + esc(pp.flags.join('; ')) + '</span>' : ''}</div>
         ${img ? `<img alt="Name written on paper ${i + 1}" src="${img}">` : '<p class="small">Reload the scan to see the name.</p>'}
         ${st ? `<div class="row between"><b>${esc(st.name)}</b><button class="btn" data-unmatch="${i}">Change</button></div>`
-             : `${pp.ocr?.name ? `<div class="reads">Reads: ${esc(pp.ocr.name)}</div>` : ''}<input data-mi="${i}" placeholder="${pp.ocr?.name ? 'Press Enter to take the first name, or type' : 'Type a name…'}" autocomplete="off"><div class="sugs" data-sugs="${i}">${ocrSugs(p, i, taken)}</div>`}</div>`;
+             : `<input data-mi="${i}" placeholder="${pp.ocr?.name?.ids?.length ? 'Press Enter to take the first name, or type' : 'Type a name…'}" autocomplete="off"><div class="sugs" data-sugs="${i}">${ocrSugs(p, i, taken)}</div>`}</div>`;
     }).join('')}</div></div>`;
 }
 function showSugs(i) {
@@ -288,8 +286,9 @@ function items() {
   p.papers.forEach((pp, pi) => {
     const e = effective(p.id, pi, q);
     if (!(ui.filter === 'all' || (ui.filter === 'rev' ? e === null : ui.filter === 'ok' ? e > 0 : e === 0))) return;
-    const t = q.type === 'fill' && S.group !== false ? pp.ocr?.q?.[q.n] : undefined;
-    const g = grade(p.id, pi, q.n), k = t ? normWord(t) + '|' + (g && g.lvl !== null ? g.lvl : 'x') : null;
+    const o = q.type === 'fill' && S.group !== false ? pp.ocr?.q?.[q.n] : undefined;
+    const t = o && (o.blank ? '(blank)' : o.best || '');
+    const g = grade(p.id, pi, q.n), k = t ? normWord(t) + (o.agree || o.blank ? '' : '?') + '|' + (g && g.lvl !== null ? g.lvl : 'x') : null;
     if (k && byKey.has(k)) byKey.get(k).members.push(pi);
     else { const gr = { members: [pi] }; groups.push(gr); if (k) byKey.set(k, gr); }
   });
@@ -300,6 +299,11 @@ function maybeAdvance() {
   const p = period(), L = Q(); if (!S.auto || p.papers.some((x, pi) => pending(p.id, pi, L[ui.qi]))) return;
   for (let d = 1; d < L.length; d++) { const n = (ui.qi + d) % L.length; if (p.papers.some((x, pi) => pending(p.id, pi, L[n]))) { goQ(n, `Question ${L[ui.qi].n} finished · moving to Question ${L[n].n}`); return; } }
   toast('Every question is graded for ' + p.name);
+}
+// yellow bands behind the ruled lines where a keyword was found (crop = box + 6 px padding at 150 dpi)
+function lineBands(q, lines) {
+  const k = 150 / 72, LH = 0.31 * 72, [, y0, , y1] = q.box, H = (y1 - y0) * k + 12;
+  return lines.map(l => `<span class="band" style="top:${((l * LH - 2) * k + 6) / H * 100}%;height:${(LH + 5) * k / H * 100}%"></span>`).join('');
 }
 function highlight(text, hits) {
   let h = esc(text);
@@ -329,9 +333,9 @@ function renderGrade() {
     const lvl = done ? g.lvl : sg?.lvl, col = done ? (lvl === 1 ? 'green' : lvl === 0 ? 'red' : 'yellow') : sg ? sg.c : 'yellow';
     const img = imgs?.[pi]?.q[q.n], n = gr.members.length;
     const foot = done ? `<span class="badge ${LV[lvl][1]}">${LV[lvl][0]} · ${f2(q.pts * lvl)}</span>` : sg ? `<span class="sugg ${sg.c}">${esc(sg.why)}</span>` : '<span class="sugg">Needs your score</span>';
-    const reads = sg?.read ? `<div class="reads">Reads: ${highlight(sg.read, sg.hits)}</div>` : '';
+    const bands = q.type === 'written' && sg?.hitLines?.length ? lineBands(q, sg.hitLines) : '';
     return `<div class="tile ${col}${i === ui.sel ? ' sel' : ''}" tabindex="0" data-i="${i}">${n > 1 ? `<span class="x">×${n}</span>` : ''}<div class="who">${n > 1 ? n + ' students' : esc(studentName(p, pi))}</div>
-      ${img ? `<img alt="Answer to question ${q.n}" src="${img}">` : '<p class="small">Scan not loaded</p>'}${reads}
+      ${img ? `<div class="hw"><img alt="Answer to question ${q.n}" src="${img}">${bands}</div>` : '<p class="small">Scan not loaded</p>'}
       <div class="foot">${foot}${done && g.cm.length ? `<span class="cm">${g.cm.length} comment${g.cm.length > 1 ? 's' : ''}</span>` : ''}</div></div>`;
   }).join('') : `<p class="empty">Nothing in this pile.${ui.filter === 'rev' ? ' Every answer on this question is settled.' : ''}</p>`;
   renderDetail();
@@ -341,7 +345,7 @@ function renderDetail() {
   if (!gr) { $('#detail').innerHTML = '<h3>Nothing selected</h3>'; return; }
   const pi = gr.members[0], g = grade(p.id, pi, q.n), sg = suggestion(q, p.papers[pi]), lvl = g ? g.lvl : null;
   const who = gr.members.length > 1 ? `${gr.members.length} students: ` + gr.members.map(x => studentName(p, x)).join(', ') : studentName(p, pi);
-  const fix = q.type === 'fill' && sg?.read && sg.c !== 'green' ? `<button class="btn" id="addAcc" style="width:100%;margin-top:6px">Accept "${esc(sg.read)}" on the key</button>` : '';
+  const fix = '';
   $('#detail').innerHTML = `<h3 style="color:var(--ink)">${esc(who)}</h3>
     <p class="small">${sg ? (q.type === 'mc' ? 'Bubble reading: ' : 'Suggestion: ' + LV[sg.lvl][0] + '. ') + esc(sg.why) : 'No automatic reading for this question yet.'}</p>
     <div class="lv">${[1, 0.5, 0].map(v => `<button data-l="${v}" class="${lvl === v ? 'on' : ''}">${LV[v][0]}<br><span class="small">${f2(q.pts * v)}</span></button>`).join('')}</div>
@@ -431,6 +435,9 @@ $('#loadBackup').addEventListener('change', async e => {
   try {
     const s = JSON.parse(await f.text()); if (s.version !== 1 || !Array.isArray(s.periods)) throw 0;
     S = s; if (!S.calib) S.calib = JSON.parse(JSON.stringify(DEF_CALIB)); if (!S.ink) S.ink = '#b8322a'; if (!S.notes) S.notes = { load: '', flip: '' };
+if (!S.readerModel) S.readerModel = 'standard';
+if (S.readWritten === undefined) S.readWritten = true;
+if (S.ocrV !== 2) { S.periods.forEach(p => (p.papers || []).forEach(pp => delete pp.ocr)); S.ocrV = 2; }
     Object.keys(IMG).forEach(k => delete IMG[k]); Object.keys(PDFS).forEach(k => delete PDFS[k]); ui.pid = S.periods[0]?.id || null; ui.qi = 0; ui.sel = 0; save(); render();
     toast('Backup loaded. Reload each period\'s scan PDF in step 2 to see the papers.');
   } catch { toast('That file is not a Scan & Grade backup.'); }
@@ -477,9 +484,24 @@ function nameScore(text, name) {
   return Math.max(...forms.map(f => 1 - lev(t, f) / Math.max(t.length, f.length)));
 }
 function ocrSugs(p, i, taken) {
-  const t = p.papers[i].ocr?.name; if (!t) return '';
-  return p.roster.map(s => ({ s, v: nameScore(t, s.name) - (taken.has(s.id) ? 0.3 : 0) })).filter(x => x.v > 0.3).sort((a, b) => b.v - a.v).slice(0, 3)
-    .map(({ s }) => `<button data-assign="${i}" data-sid="${esc(s.id)}">${esc(s.name)}${taken.has(s.id) ? ' (already used)' : ''}</button>`).join('');
+  const ids = p.papers[i].ocr?.name?.ids; if (!ids) return '';
+  const free = ids.filter(id => !taken.has(id)), list = (free.length ? free : ids).slice(0, 3);
+  return list.map(id => p.roster.find(s => s.id === id)).filter(Boolean)
+    .map(s => `<button data-assign="${i}" data-sid="${esc(s.id)}">${esc(s.name)}${taken.has(s.id) ? ' (already used)' : ''}</button>`).join('');
+}
+const firstLast = n => n.includes(',') ? n.split(',').slice(1).join(' ').trim() + ' ' + n.split(',')[0].trim() : n;
+const caseForms = w => [...new Set([w, w[0].toUpperCase() + w.slice(1).toLowerCase(), w.toLowerCase(), w.toUpperCase()])];
+async function pickFrom(url, options) {   // options: [{ key, texts: [...] }] -> ranked [{ key, s }]
+  const flat = options.flatMap(o => o.texts.map(t => [o.key, t]));
+  try {
+    const sc = await Reader.score(url, flat.map(f => f[1])), best = {};
+    flat.forEach(([k], i) => { if (best[k] === undefined || sc[i] > best[k]) best[k] = sc[i]; });
+    return Object.entries(best).map(([key, s]) => ({ key, s })).sort((a, b) => b.s - a.s);
+  } catch (err) {   // fall back to reading freely and comparing spellings
+    console.warn('scoring failed, using plain reading', err);
+    const t = normWord(await Reader.read(url, 16));
+    return options.map(o => ({ key: o.key, s: -Math.min(...o.texts.map(x => lev(t, normWord(x)) / Math.max(1, x.length))) })).sort((a, b) => b.s - a.s);
+  }
 }
 async function runOCR(pid) {
   if (OCR.busy || Reader.status !== 'ready') return;
@@ -488,11 +510,21 @@ async function runOCR(pid) {
   const buf = {}; let last = 0;
   while (jobs.length) {
     const j = jobs.shift(), pp = p.papers[j.pi]; if (!pp) continue;
-    let t = ''; try { t = await Reader.read(j.url, j); } catch (err) { console.error(err); }
     pp.ocr = pp.ocr || { q: {} }; pp.ocr.q = pp.ocr.q || {};
-    if (j.kind === 'name') pp.ocr.name = t;
-    else if (j.kind === 'fill') pp.ocr.q[j.n] = t;
-    else { const k = j.pi + '|' + j.n; (buf[k] = buf[k] || [])[j.line] = t; if (j.last) pp.ocr.q[j.n] = buf[k].filter(x => x != null); }
+    try {
+      if (j.kind === 'name') {
+        const ranked = await pickFrom(j.url, p.roster.map(s => { const fl = firstLast(s.name); return { key: s.id, texts: [fl, fl.split(' ')[0], fl.toUpperCase()] }; }));
+        pp.ocr.name = { ids: ranked.slice(0, 3).map(r => r.key) };
+      } else if (j.kind === 'fill') {
+        const q = Q().find(x => x.n === j.n), words = [...new Set([...q.accept, ...(q.bank || [])])];
+        const ranked = await pickFrom(j.url, words.map(w => ({ key: w, texts: caseForms(w) })));
+        const free = await Reader.read(j.url, 12), best = ranked[0].key;
+        pp.ocr.q[j.n] = { best, agree: normWord(free) === normWord(best), margin: ranked.length > 1 ? ranked[0].s - ranked[1].s : 1 };
+      } else {
+        const k = j.pi + '|' + j.n; (buf[k] = buf[k] || {})[j.line] = await Reader.read(j.url, 40);
+        if (j.last) pp.ocr.q[j.n] = { lines: buf[k] };
+      }
+    } catch (err) { console.error(err); }
     OCR.done++;
     if (Date.now() - last > 2500) { last = Date.now(); save(); renderOCRStatus(); if (ui.tab === 'grade') renderGrade(); if (ui.tab === 'scans' && !document.activeElement?.dataset?.mi) renderMatch(); }
     await new Promise(r => setTimeout(r, 0));
@@ -501,7 +533,9 @@ async function runOCR(pid) {
   const next = S.periods.find(x => OCR.jobs[x.id]?.length); if (next) runOCR(next.id);
 }
 function renderOCRStatus() {
-  const r = $('#readerStatus'); if (r) r.textContent = Reader.status === 'ready' ? 'Ready. Handwriting is read automatically when you load a scan.' : Reader.detail;
+  const r = $('#readerStatus'); if (r) r.textContent = (Reader.MODELS[Reader.choice]?.label.split(' (')[0] || '') + ' reader: ' + (Reader.status === 'ready' ? 'Ready. Handwriting is read automatically when you load a scan.' : Reader.detail);
+  $$('input[name=rmodel]').forEach(x => { x.checked = x.value === S.readerModel; x.disabled = Reader.status === 'loading' || !!OCR.busy; });
+  const rw = $('#readWritten'); if (rw) rw.checked = S.readWritten;
   $$('.rbtn').forEach(b => b.disabled = Reader.status === 'loading');
   const sv = $('#saveReader'); if (sv) sv.disabled = Reader.status !== 'ready';
   const o = $('#ocrLine'); if (!o) return;
@@ -518,7 +552,13 @@ document.addEventListener('click', async e => {
   if (id === 'grp') { S.group = S.group === false; ui.sel = 0; save(); renderGrade(); }
   if (id === 'addAcc') { const q = Q()[ui.qi], gr = curGroup(), t = gr && period().papers[gr.members[0]].ocr?.q?.[q.n]; if (t) { q.accept.push(t.trim()); save(); render(); toast('"' + t.trim() + '" added to the key; papers regraded'); } }
 });
-document.addEventListener('change', e => { if (e.target.id === 'readerFile') { const f = e.target.files[0]; e.target.value = ''; if (f) Reader.importFile(f); } });
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'readerFile') { const f = t.files[0]; t.value = ''; if (f) Reader.importFile(f); }
+  if (t.name === 'rmodel') { S.readerModel = t.value; save(); Reader.init(t.value); }
+  if (t.id === 'readWritten') { S.readWritten = t.checked; save(); render(); toast(t.checked ? 'Written answers will be read on the next scan you load' : 'Written-answer suggestions are off'); }
+});
+Reader.onChoice = c => { S.readerModel = c; save(); renderOCRStatus(); };
 
 /* ---------------- print back (Phase 2) ---------------- */
 const num = x => String(Math.round(x * 100) / 100);
@@ -633,5 +673,5 @@ function render() {
   renderOCRStatus();
 }
 setTab(S.key ? 'scans' : 'setup');
-Reader.init();
+Reader.init(S.readerModel);
 })();
