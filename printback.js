@@ -17,10 +17,18 @@ const PrintBack = (() => {
   function layoutPage(key, page, data, font, bold) {
     const H = key.pageSize[1], [lx0, lx1] = key.teacherLane, lc = (lx0 + lx1) / 2, laneW = lx1 - lx0 - 6, items = [];
     const qs = key.questions.filter(q => q.page === page);
-    qs.forEach((q, i) => {
+    // blanks that share a printed line get one compact row of numbered marks ("7 ✓  8 ✗") instead of full marks
+    const rows = {};
+    qs.forEach(q => { const k = Math.round((H - q.box[3]) / 4); (rows[k] = rows[k] || []).push(q); });
+    const shared = new Set(Object.values(rows).filter(r => r.length > 1).flat().map(q => q.n));
+    for (const r of Object.values(rows)) if (r.length > 1) {
+      const list = r.sort((a, b) => a.box[0] - b.box[0]).map(q => data.marks[q.n] && { n: q.n, lvl: data.marks[q.n].lvl }).filter(Boolean);
+      if (list.length) items.push({ k: 'multi', x: lx0 + 3, y: H - r[0].box[3] + 8, list });
+    }
+    qs.filter(q => !shared.has(q.n)).forEach((q, i, arr) => {
       const m = data.marks[q.n]; if (!m) return;
       const top = H - q.box[3];
-      const next = qs[i + 1] ? H - qs[i + 1].box[3] : H - 0.95 * IN;
+      const next = arr[i + 1] ? H - arr[i + 1].box[3] : H - 0.95 * IN;
       items.push({ k: 'mark', lvl: m.lvl, x: lc - 9, y: top + 8, pts: m.ptsText });
       if (m.comments.length) {
         const lines = [];
@@ -54,6 +62,15 @@ const PrintBack = (() => {
         else if (it.lvl === 0) { B.line(x - 4, y - 4, x + 4, y + 4, 1.6); B.line(x - 4, y + 4, x + 4, y - 4, 1.6); }
         else B.text('½', x, y + 4, 12, true, 'center');
         B.text(it.pts, x + 9, y + 3, 8, true, 'left');
+      } else if (it.k === 'multi') {
+        it.list.forEach((m, j) => {
+          const cx = x + (j % 2) * 22, cy = y + Math.floor(j / 2) * 9;
+          B.text(String(m.n), cx, cy + 3, 6.5, true, 'left');
+          const sx = cx + 12;
+          if (m.lvl === 1) { B.line(sx - 3, cy, sx - 1, cy + 2.5, 1.2); B.line(sx - 1, cy + 2.5, sx + 3.5, cy - 3.5, 1.2); }
+          else if (m.lvl === 0) { B.line(sx - 3, cy - 3, sx + 3, cy + 3, 1.2); B.line(sx - 3, cy + 3, sx + 3, cy - 3, 1.2); }
+          else B.text('½', sx, cy + 3, 8, true, 'center');
+        });
       } else if (it.k === 'comment') it.lines.forEach((l, i) => B.text(l, x, y + i * 7, 6, false, 'left'));
       else B.text(it.s, x, y, it.size, it.bold, it.align, it.faint);
     }
@@ -93,6 +110,18 @@ const PrintBack = (() => {
     return doc.save();
   }
 
+  /* one 2-sided job: each sheet's two pages back to back (order chosen by the caller) */
+  async function buildDuplex(key, sheets, calib, color, backFirst) {
+    const doc = await PDFDocument.create(), [font, bold] = await fonts(doc), [W, H] = key.pageSize, col = hex(color);
+    for (const sh of sheets) for (const side of backFirst ? ['back', 'front'] : ['front', 'back']) {
+      const page = doc.addPage([W, H]), e = sh[side]; if (!e) continue;   // blank page keeps the sheets in step
+      const Minv = inv(e.M), Cinv = inv(calib[side]);
+      const place = (x, y) => { const [px, py] = toPaper(Minv, x, y); return ap(Cinv, px, py); };
+      drawItems(layoutPage(key, e.page, e.data, font, bold), place, pdfBackend(page, font, bold, col, H));
+    }
+    return doc.save();
+  }
+
   /* ---------- marked digital copy of one student's paper ---------- */
   async function digitalCopy(key, pdf, entries, color, title) {
     const doc = await PDFDocument.create(), [font, bold] = await fonts(doc); doc.setTitle(safe(title));
@@ -126,14 +155,14 @@ const PrintBack = (() => {
   /* ---------- calibration ---------- */
   const GRID = []; for (const y of [1.2, 5.5, 9.8]) for (const x of [1.0, 4.25, 7.5]) GRID.push([x * IN, y * IN]);
   const MARK = { front: [2.3 * IN, 1.2 * IN], back: [6.2 * IN, 1.2 * IN] };
-  async function calibrationSheet() {
+  async function calibrationSheet(order = ['front', 'back'], duplex = false) {
     const doc = await PDFDocument.create(), [font, bold] = await fonts(doc), W = 612, H = 792, k = rgb(0, 0, 0);
-    for (const side of ['front', 'back']) {
+    for (const side of order) {
       const p = doc.addPage([W, H]);
       for (const [x, y] of GRID.concat([MARK[side]])) p.drawRectangle({ x: x - 4, y: H - y - 4, width: 8, height: 8, color: k });
-      const t = side === 'front' ? 'CALIBRATION  -  PASS 1 (FRONT)' : 'CALIBRATION  -  PASS 2 (BACK)';
+      const t = duplex ? `CALIBRATION  -  2-SIDED  -  ${side.toUpperCase()} SIDE` : side === 'front' ? 'CALIBRATION  -  PASS 1 (FRONT)' : 'CALIBRATION  -  PASS 2 (BACK)';
       p.drawText(t, { x: W / 2 - bold.widthOfTextAtSize(t, 16) / 2, y: H / 2 + 60, size: 16, font: bold, color: k });
-      const sub = 'Print this page the same way you print back onto worksheets.';
+      const sub = duplex ? 'Print both pages as one 2-sided job, the same way you print back onto worksheets.' : 'Print this page the same way you print back onto worksheets.';
       p.drawText(sub, { x: W / 2 - font.widthOfTextAtSize(sub, 10) / 2, y: H / 2 + 42, size: 10, font, color: k });
     }
     return doc.save();
@@ -167,5 +196,5 @@ const PrintBack = (() => {
     return { calib: out, notes };
   }
 
-  return { buildPass, digitalCopy, preview, calibrationSheet, measureCalibration, safe };
+  return { buildPass, buildDuplex, digitalCopy, preview, calibrationSheet, measureCalibration, safe };
 })();

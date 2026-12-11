@@ -17,9 +17,15 @@ const IMG = {};   // period id -> [{ name, q: { n: dataURL } }]  (rebuilt from t
 const PDFS = {};  // period id -> the loaded scan (for previews and digital copies; never saved)
 // Default copier correction, measured from the Dec 7 print-over test (where a mark aimed at x,y actually lands)
 const DEF_CALIB = { front: [0.95596, -0.00043, 0.0045, 0.96554, 11.94849, 15.48719], back: [0.95758, -0.00158, -0.00241, 0.96867, 18.85237, 13.8368], source: 'Dec 7 print-over test' };
+// One 2-sided job: measured from the Dec 8 2-sided test (backs print first with the stack loaded face up)
+const DEF_CALIB2 = { front: [0.95094, -0.00267, -0.00089, 0.96747, 19.53908, 13.59014], back: [0.95581, 0.00008, 0.00435, 0.96574, 12.89879, 13.75557], source: 'Dec 8 2-sided test' };
 if (!S.calib) S.calib = JSON.parse(JSON.stringify(DEF_CALIB));
+if (!S.calib2) S.calib2 = JSON.parse(JSON.stringify(DEF_CALIB2));
+if (!S.printMode) S.printMode = 'duplex';
+if (S.backFirst === undefined) S.backFirst = true;
 if (!S.ink) S.ink = '#b8322a';
 if (!S.notes) S.notes = { load: '', flip: '' };
+if (S.notes.load2 === undefined) S.notes.load2 = 'Face up, right way up, first paper on top';
 if (!S.readerModel) S.readerModel = 'standard';
 if (S.readWritten === undefined) S.readWritten = true;
 if (S.ocrV !== 2) { S.periods.forEach(p => (p.papers || []).forEach(pp => delete pp.ocr)); S.ocrV = 2; }
@@ -212,9 +218,9 @@ async function processScan(p, file) {
       if (r.page === key.nameBox.page) { const [x0, y0, x1, y1] = key.nameBox.box, pr = Vision.prep(r.G, key, [x0 + 4, y0, x1, y1], { t: 10, b: 6, l: 0, r: 0 });
         if (pr.ink) jobs.push({ pi, kind: 'name', url: pr.url }); }
       for (const q of key.questions.filter(q => q.page === r.page)) {
-        curImg.q[q.n] = Vision.crop(r.canvas, key, q.box);
+        curImg.q[q.n] = Vision.crop(r.canvas, key, q.inline ? [q.box[0] - 6, q.box[1] - 8, q.box[2] + 6, q.box[3] + 5] : q.box);
         if (q.type === 'mc') cur.reads[q.n] = Vision.readBubbles(r.G, key, q);
-        if (q.type === 'fill') { const [x0, y0, x1, y1] = q.box, pr = Vision.prep(r.G, key, [x0 + 10, y0, x1 - 5, y1], { t: 6, b: 9, l: 0, r: 8 });
+        if (q.type === 'fill') { const [x0, y0, x1, y1] = q.box, pr = q.inline ? Vision.prep(r.G, key, [x0 + 2, y0 + 3, x1 - 2, y1], { t: 6, b: 6, l: 3, r: 3 }) : Vision.prep(r.G, key, [x0 + 10, y0, x1 - 5, y1], { t: 6, b: 9, l: 0, r: 8 });
           if (pr.ink) jobs.push({ pi, kind: 'fill', n: q.n, url: pr.url }); else blankQ(q.n); }
         if (q.type === 'written') {
           const [x0, y0, x1, y1] = q.box, LH = 0.31 * 72, nl = Math.max(1, Math.round((y1 - y0 - 0.12 * 72) / LH)), mine = [];
@@ -294,7 +300,7 @@ function items() {
   });
   return groups;
 }
-function goQ(n, msg) { ui.lastSel[ui.pid + '|' + ui.qi] = ui.sel; ui.qi = (n + Q().length) % Q().length; ui.sel = ui.lastSel[ui.pid + '|' + ui.qi] || 0; toast(msg || 'Question ' + Q()[ui.qi].n); }
+function goQ(n, msg) { ui.lastSel[ui.pid + '|' + ui.qi] = ui.sel; ui.qi = (n + Q().length) % Q().length; ui.sel = ui.lastSel[ui.pid + '|' + ui.qi] || 0; ui.toTop = true; toast(msg || 'Question ' + Q()[ui.qi].n); }
 function maybeAdvance() {
   const p = period(), L = Q(); if (!S.auto || p.papers.some((x, pi) => pending(p.id, pi, L[ui.qi]))) return;
   for (let d = 1; d < L.length; d++) { const n = (ui.qi + d) % L.length; if (p.papers.some((x, pi) => pending(p.id, pi, L[n]))) { goQ(n, `Question ${L[ui.qi].n} finished · moving to Question ${L[n].n}`); return; } }
@@ -357,7 +363,13 @@ const curGroup = () => items()[ui.sel];
 function setLevel(lvl) {
   const p = period(), q = Q()[ui.qi], gr = curGroup(); if (!gr) return;
   gr.members.forEach(pi => gset(p.id, pi, q.n).lvl = lvl); if (ui.filter !== 'rev') ui.sel = Math.min(items().length - 1, ui.sel + 1);
-  save(); maybeAdvance(); render();
+  save(); maybeAdvance(); render(); followSel();
+}
+// after scoring: show the next answer, or jump to the top if we moved to a new question
+function followSel() {
+  if (ui.tab !== 'grade') return;
+  if (ui.toTop) { ui.toTop = false; window.scrollTo({ top: 0 }); return; }
+  const s = $('.tile.sel'); if (s) s.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 function notComplete() {
   const p = period(), q = Q()[ui.qi], gr = curGroup(); if (!gr || q.type !== 'written') return;
@@ -365,7 +377,7 @@ function notComplete() {
     const g = gset(p.id, pi, q.n), sg = suggestion(q, p.papers[pi]), cur = g.lvl !== null ? g.lvl : sg ? sg.lvl : 1;
     g.lvl = cur === 1 ? 0.5 : 0; if (!g.cm.includes(0)) g.cm.push(0);
   });
-  toast('Dropped one level · comment added'); save(); maybeAdvance(); render();
+  toast('Dropped one level · comment added'); save(); maybeAdvance(); render(); followSel();
 }
 function toggleComment(c) {
   const p = period(), q = Q()[ui.qi], gr = curGroup(); if (!gr) return;
@@ -390,7 +402,8 @@ document.addEventListener('keydown', e => {
   else if (/^[1-6]$/.test(k)) { e.preventDefault(); toggleComment(+k - 1); return; }
   else return;
   e.preventDefault(); render();
-  const s = $('.tile.sel'); if (s) { s.focus({ preventScroll: true }); s.scrollIntoView({ block: 'nearest' }); }
+  const s = $('.tile.sel'); if (s) { s.focus({ preventScroll: true }); if (!ui.toTop) s.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+  if (ui.toTop) { ui.toTop = false; window.scrollTo({ top: 0 }); }
 });
 
 /* ---------------- report ---------------- */
@@ -434,7 +447,8 @@ $('#loadBackup').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
     const s = JSON.parse(await f.text()); if (s.version !== 1 || !Array.isArray(s.periods)) throw 0;
-    S = s; if (!S.calib) S.calib = JSON.parse(JSON.stringify(DEF_CALIB)); if (!S.ink) S.ink = '#b8322a'; if (!S.notes) S.notes = { load: '', flip: '' };
+    S = s; if (!S.calib) S.calib = JSON.parse(JSON.stringify(DEF_CALIB)); if (!S.calib2) S.calib2 = JSON.parse(JSON.stringify(DEF_CALIB2)); if (!S.printMode) S.printMode = 'duplex'; if (S.backFirst === undefined) S.backFirst = true; if (!S.ink) S.ink = '#b8322a'; if (!S.notes) S.notes = { load: '', flip: '' };
+if (S.notes.load2 === undefined) S.notes.load2 = 'Face up, right way up, first paper on top';
 if (!S.readerModel) S.readerModel = 'standard';
 if (S.readWritten === undefined) S.readWritten = true;
 if (S.ocrV !== 2) { S.periods.forEach(p => (p.papers || []).forEach(pp => delete pp.ocr)); S.ocrV = 2; }
@@ -452,9 +466,9 @@ document.addEventListener('click', e => {
   if (t.dataset.editp) { const p = S.periods.find(x => x.id === t.dataset.editp); $('#pName').value = p.name; $('#pRoster').value = p.roster.map(s => s.name).join('\n'); $('#pMsg').textContent = 'Edit the names, then press Add period to save.'; return; }
   if (t.dataset.assign !== undefined) return assign(+t.dataset.assign, t.dataset.sid);
   if (t.dataset.unmatch !== undefined) { period().papers[+t.dataset.unmatch].student = null; save(); render(); const i = $(`[data-mi="${t.dataset.unmatch}"]`); if (i) i.focus(); return; }
-  if (t.classList.contains('qb')) { goQ(+t.dataset.q); return render(); }
+  if (t.classList.contains('qb')) { goQ(+t.dataset.q); render(); ui.toTop = false; return window.scrollTo({ top: 0 }); }
   if (t.dataset.f) { ui.filter = t.dataset.f; ui.sel = 0; return render(); }
-  if (t.id === 'acceptAll') { const p = period(), q = Q()[ui.qi]; p.papers.forEach((pp, pi) => { const g = gset(p.id, pi, q.n), sg = suggestion(q, pp); if (g.lvl === null && sg) g.lvl = sg.lvl; }); toast('Bubble readings accepted'); save(); maybeAdvance(); return render(); }
+  if (t.id === 'acceptAll') { const p = period(), q = Q()[ui.qi]; p.papers.forEach((pp, pi) => { const g = gset(p.id, pi, q.n), sg = suggestion(q, pp); if (g.lvl === null && sg) g.lvl = sg.lvl; }); toast('Bubble readings accepted'); save(); maybeAdvance(); render(); return followSel(); }
   if (t.classList.contains('tile')) { ui.sel = +t.dataset.i; return renderGrade(); }
   if (t.dataset.l !== undefined) return setLevel(+t.dataset.l);
   if (t.dataset.c !== undefined) return toggleComment(+t.dataset.c);
@@ -587,20 +601,32 @@ const cleanName = s => s.replace(/[^\p{L}\p{N} ._-]/gu, '').replace(/\s+/g, ' ')
 
 function renderPrint() {
   const p = period(), box = $('#printMain');
-  $('#inkSel').value = S.ink; $('#noteLoad').value = S.notes.load; $('#noteFlip').value = S.notes.flip;
-  $('#calibSource').textContent = 'Using: ' + S.calib.source + (ui.calibNotes ? '. ' + ui.calibNotes : '');
+  const one = S.printMode === 'duplex';
+  $('#inkSel').value = S.ink; $('#noteLoad').value = (one ? S.notes.load2 : S.notes.load) || ''; $('#noteFlip').value = S.notes.flip || '';
+  $$('input[name=pmode]').forEach(x => x.checked = x.value === S.printMode);
+  $('#noteLoadLbl').textContent = one ? 'How the stack goes in the main tray' : 'Pass 1: how the stack goes in the main tray';
+  $('#flipWrap').hidden = one; $('#swapWrap').hidden = !one; $('#swapSides').checked = !S.backFirst;
+  $('#calMode').textContent = one ? 'for one 2-sided job' : 'for two passes';
+  $('#calSteps').innerHTML = one ? '<li>Load one blank sheet the way you load worksheets and print both pages as one 2-sided job.</li><li>Scan that sheet 2-sided and load the scan here.</li>'
+    : '<li>Print page 1 onto a blank sheet through your normal Pass 1 routine. Flip it your normal way and print page 2 as Pass 2.</li><li>Scan that sheet 2-sided and load the scan here.</li>';
+  $('#calibSource').textContent = 'Using: ' + activeCalib().source + (ui.calibNotes ? '. ' + ui.calibNotes : '');
   if (!S.key || !p || !p.papers?.length || !p.scanMap) { box.innerHTML = '<p class="empty">Load this period\'s scan in step 2 first' + (p?.papers?.length && !p.scanMap ? ' (scans loaded before this update need to be loaded again)' : '') + '.</p>'; $('#pvWrap').hidden = true; return; }
   const waiting = p.papers.reduce((a, x, pi) => a + Q().filter(q => pending(p.id, pi, q)).length, 0);
   const unmatched = p.papers.filter(x => !x.student).length, { sheets, duplex } = sheetsFor(p);
-  const odd = duplex && p.scanMap.length % 2 ? '<p class="flag">This scan has an odd number of pages, so a page may be missing. Check the stack before printing pass 2.</p>' : '';
+  const odd = duplex && p.scanMap.length % 2 ? '<p class="flag">This scan has an odd number of pages, so a page may be missing. Check the stack before printing.</p>' : '';
+  const load = one ? S.notes.load2 : S.notes.load;
+  const steps = duplex && one ? `
+      <li>Keep the stack in the order it was scanned and load it in the main tray. ${load ? '<b>' + esc(load) + '</b>' : ''}</li>
+      <li><button class="btn main" id="dlDuplex">Print file (PDF)</button> Print it <b>2-sided, flip on long edge</b>, main tray, <b>Actual size / 100%</b>. Everything comes out in the same order it went in.</li>
+      <li>Check the first sheet. If the front's marks landed on the back, tick "Fronts and backs came out swapped" for next time.</li>` : `
+      <li>Keep the stack in the order it was scanned. ${load ? '<b>' + esc(load) + '</b>' : ''}</li>
+      <li><button class="btn main" id="dlPass1">${duplex ? 'Pass 1: fronts' : 'Print file'} (PDF)</button> Print it 1-sided from the main tray at <b>Actual size / 100%</b>.</li>
+      ${duplex ? `<li>Without reshuffling, flip the stack. ${S.notes.flip ? '<b>' + esc(S.notes.flip) + '</b>' : ''} Spot-check: the tiny tag at the bottom of each back should show the same paper number (#) as its front.</li>
+      <li><button class="btn main" id="dlPass2">Pass 2: backs (PDF)</button> Same settings. Backs come out in reverse order on purpose.</li>` : ''}`;
   box.innerHTML = `<h2>${esc(p.name)}: ${sheets.length} sheets</h2>
     ${waiting ? `<p class="flag">${waiting} answer${waiting > 1 ? 's are' : ' is'} still waiting for a score. Those questions will print with no mark.</p>` : '<p class="small">Every answer is scored.</p>'}
     ${unmatched ? `<p class="small">${unmatched} paper${unmatched > 1 ? 's are' : ' is'} not matched to a name. Marks still print; only the report needs names.</p>` : ''}${odd}
-    <ol class="steps">
-      <li>Keep the stack in the order it was scanned. ${S.notes.load ? '<b>' + esc(S.notes.load) + '</b>' : ''}</li>
-      <li><button class="btn main" id="dlPass1">${duplex ? 'Pass 1: fronts' : 'Print file'} (PDF)</button> Print it 1-sided from the main tray at <b>Actual size / 100%</b>.</li>
-      ${duplex ? `<li>Without reshuffling, flip the stack. ${S.notes.flip ? '<b>' + esc(S.notes.flip) + '</b>' : ''} Spot-check: the tiny tag at the bottom of each back should show the same paper number (#) as its front.</li>
-      <li><button class="btn main" id="dlPass2">Pass 2: backs (PDF)</button> Same settings. Backs come out in reverse order on purpose.</li>` : ''}
+    <ol class="steps">${steps}
     </ol>
     <div class="row"><button class="btn" id="dlCopies">Marked digital copies (.zip)</button><span class="small">One PDF per student: the scan with marks on it, for absent students or Google Classroom.${PDFS[p.id] ? '' : ' Reload the scan in step 2 first.'}</span></div>`;
   $('#pvWrap').hidden = !PDFS[p.id];
@@ -612,6 +638,14 @@ async function drawPreview() {
   const m = map[ui.pv], e = entryFor(p, m), idx = p.scanMap.indexOf(m) + 1;
   $('#pvLabel').textContent = `${studentName(p, m.pi)} · worksheet page ${m.page} (${ui.pv + 1} of ${map.length})`;
   await PrintBack.preview(S.key, PDFS[p.id], { ...e, pdfIndex: idx }, S.ink, $('#pvCanvas'));
+}
+const activeCalib = () => S.printMode === 'duplex' ? S.calib2 : S.calib;
+async function makeDuplex() {
+  const p = period(), { sheets } = sheetsFor(p);
+  try {
+    download(await PrintBack.buildDuplex(S.key, sheets, S.calib2, S.ink, S.backFirst), `${p.name} - print back (2-sided) - ${S.key.title}.pdf`, 'application/pdf');
+    toast('Print file saved to your downloads');
+  } catch (err) { console.error(err); toast('Could not make the print file.'); }
 }
 async function makePass(side) {
   const p = period(), { sheets } = sheetsFor(p);
@@ -636,24 +670,29 @@ async function makeCopies() {
 document.addEventListener('click', async e => {
   const id = e.target.closest('button')?.id; if (!id) return;
   if (id === 'dlPass1') makePass('front');
+  if (id === 'dlDuplex') makeDuplex();
   if (id === 'dlPass2') makePass('back');
   if (id === 'dlCopies') makeCopies();
   if (id === 'pvPrev') { ui.pv = (ui.pv || 0) - 1; drawPreview(); }
   if (id === 'pvNext') { ui.pv = (ui.pv || 0) + 1; drawPreview(); }
-  if (id === 'calSheet') download(await PrintBack.calibrationSheet(), 'Copier calibration sheet.pdf', 'application/pdf');
-  if (id === 'calReset') { S.calib = JSON.parse(JSON.stringify(DEF_CALIB)); ui.calibNotes = ''; save(); renderPrint(); toast('Back to the Dec 7 test numbers'); }
+  if (id === 'calSheet') { const one = S.printMode === 'duplex';
+    download(await PrintBack.calibrationSheet(one && S.backFirst ? ['back', 'front'] : ['front', 'back'], one), one ? 'Copier calibration sheet (2-sided).pdf' : 'Copier calibration sheet (two passes).pdf', 'application/pdf'); }
+  if (id === 'calReset') { if (S.printMode === 'duplex') S.calib2 = JSON.parse(JSON.stringify(DEF_CALIB2)); else S.calib = JSON.parse(JSON.stringify(DEF_CALIB)); ui.calibNotes = ''; save(); renderPrint(); toast('Back to the measured test numbers'); }
 });
 document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'inkSel') { S.ink = t.value; save(); renderPrint(); }
-  if (t.id === 'noteLoad' || t.id === 'noteFlip') { S.notes[t.id === 'noteLoad' ? 'load' : 'flip'] = t.value.trim(); save(); renderPrint(); }
+  if (t.id === 'noteLoad' || t.id === 'noteFlip') { S.notes[t.id === 'noteFlip' ? 'flip' : S.printMode === 'duplex' ? 'load2' : 'load'] = t.value.trim(); save(); renderPrint(); }
+  if (t.name === 'pmode') { S.printMode = t.value; ui.calibNotes = ''; save(); renderPrint(); }
+  if (t.id === 'swapSides') { S.backFirst = !t.checked; save(); renderPrint(); toast(t.checked ? 'Fronts will be printed first' : 'Backs will be printed first'); }
   if (t.id === 'calFile') {
     const f = t.files[0]; t.value = ''; if (!f) return;
     try {
       const pdf = await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise, r = await PrintBack.measureCalibration(pdf);
       if (!r.calib.front && !r.calib.back) { toast('Could not find the calibration dots in that scan.'); return; }
       const d = new Date();
-      S.calib = { front: r.calib.front || S.calib.front, back: r.calib.back || S.calib.back, source: `your calibration scan from ${d.toLocaleDateString()}` };
+      const cur = activeCalib(), next = { front: r.calib.front || cur.front, back: r.calib.back || cur.back, source: `your calibration scan from ${d.toLocaleDateString()}` };
+      if (S.printMode === 'duplex') S.calib2 = next; else S.calib = next;
       ui.calibNotes = r.notes.join(' ') + (!r.calib.front || !r.calib.back ? ' Only one side was found; the other side kept its old numbers.' : '');
       save(); renderPrint(); toast('Calibration saved');
     } catch (err) { console.error(err); toast('Could not read that PDF.'); }
@@ -674,4 +713,6 @@ function render() {
 }
 setTab(S.key ? 'scans' : 'setup');
 Reader.init(S.readerModel);
+// keep the pinned header's height available to the layout (sticky panels, scrolling the selected answer into view)
+try { new ResizeObserver(() => document.documentElement.style.setProperty('--hdr', $('header').offsetHeight + 'px')).observe($('header')); } catch { }
 })();

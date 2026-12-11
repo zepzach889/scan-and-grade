@@ -157,23 +157,25 @@
       <div>
         <div class="card">
           <h2>Your copier routine</h2>
-          <p class="small">Write down how you load and flip the stack, so the steps match your copier every time.</p>
-          <label class="small" for="noteLoad">Pass 1: how the stack goes in the main tray</label>
-          <input id="noteLoad" placeholder="e.g. Face down, top edge toward me">
-          <label class="small" for="noteFlip">Pass 2: how I flip the stack</label>
-          <input id="noteFlip" placeholder="e.g. Turn it over like a book page">
+          <div class="row">
+            <label class="small radio"><input type="radio" name="pmode" value="duplex"> One 2-sided job</label>
+            <label class="small radio"><input type="radio" name="pmode" value="twopass"> Two passes</label>
+          </div>
+          <p class="small">Write down how you load the stack, so the steps match your copier every time.</p>
+          <label class="small" for="noteLoad" id="noteLoadLbl">How the stack goes in the main tray</label>
+          <input id="noteLoad" placeholder="e.g. Face up, top edge toward me">
+          <div id="flipWrap"><label class="small" for="noteFlip">Pass 2: how I flip the stack</label>
+          <input id="noteFlip" placeholder="e.g. Turn it over like a book page"></div>
+          <label class="small check" id="swapWrap"><input type="checkbox" id="swapSides"> Fronts and backs came out swapped (print fronts first instead)</label>
           <label class="small" for="inkSel">Mark color</label>
           <select id="inkSel"><option value="#b8322a">Red</option><option value="#1f4e9c">Blue</option><option value="#222222">Black</option></select>
         </div>
         <div class="card">
-          <h2>Copier calibration</h2>
+          <h2>Copier calibration <span class="small" id="calMode"></span></h2>
           <p class="small" id="calibSource"></p>
-          <ol class="steps small">
-            <li><button class="btn" id="calSheet">Download calibration sheet</button></li>
-            <li>Print page 1 onto a blank sheet through your normal Pass 1 routine. Flip it your normal way and print page 2 as Pass 2.</li>
-            <li>Scan that sheet 2-sided and load the scan here.</li>
-          </ol>
-          <div class="row"><label class="btn main">Load calibration scan<input type="file" id="calFile" accept="application/pdf,.pdf" hidden></label><button class="btn" id="calReset">Use Dec 7 test numbers</button></div>
+          <p><button class="btn" id="calSheet">Download calibration sheet</button></p>
+          <ol class="steps small" id="calSteps"></ol>
+          <div class="row"><label class="btn main">Load calibration scan<input type="file" id="calFile" accept="application/pdf,.pdf" hidden></label><button class="btn" id="calReset">Use the test numbers</button></div>
           <p class="small">Redo this if you change copiers, trays or how you print.</p>
         </div>
       </div>
