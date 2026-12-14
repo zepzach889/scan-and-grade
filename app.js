@@ -23,6 +23,7 @@ if (!S.calib) S.calib = JSON.parse(JSON.stringify(DEF_CALIB));
 if (!S.calib2) S.calib2 = JSON.parse(JSON.stringify(DEF_CALIB2));
 if (!S.printMode) S.printMode = 'duplex';
 if (S.backFirst === undefined) S.backFirst = true;
+if (!S.nameSort) S.nameSort = 'first';
 if (!S.ink) S.ink = '#b8322a';
 if (!S.notes) S.notes = { load: '', flip: '' };
 if (S.notes.load2 === undefined) S.notes.load2 = 'Face up, right way up, first paper on top';
@@ -90,6 +91,27 @@ const pending = (pid, pi, q) => effective(pid, pi, q) === null;
 const paperScore = (pid, pi) => Q().reduce((a, q) => a + (q.pts || 0) * (effective(pid, pi, q) || 0), 0);
 
 /* ---------------- rosters ---------------- */
+// "Last, First" splits at the comma; "First Last" uses the last word as the last name
+function splitName(n) {
+  n = String(n).trim();
+  if (n.includes(',')) { const [l, ...r] = n.split(','); return { first: r.join(',').trim(), last: l.trim() }; }
+  const w = n.split(/\s+/); return w.length < 2 ? { first: n, last: '' } : { first: w.slice(0, -1).join(' '), last: w[w.length - 1] };
+}
+// how a student's name is shown, following the "Sort names by" setting
+function showName(s) {
+  if (S.nameSort === 'roster') return s.name;
+  const { first, last } = splitName(s.name);
+  if (!last) return first;
+  return S.nameSort === 'last' ? `${last}, ${first}` : `${first} ${last}`;
+}
+function sortedRoster(roster) {
+  if (S.nameSort === 'roster') return roster.slice();
+  const cmp = (x, y) => x.localeCompare(y, undefined, { sensitivity: 'base' });
+  return roster.slice().sort((a, b) => { const A = splitName(a.name), B = splitName(b.name);
+    return S.nameSort === 'last' ? cmp(A.last, B.last) || cmp(A.first, B.first) : cmp(A.first, B.first) || cmp(A.last, B.last); });
+}
+const SORT_LABEL = { first: 'sorted by first name', last: 'sorted by last name', roster: 'in roster order' };
+
 function parseRoster(text) {
   const out = [];
   for (const line of text.split(/\r?\n/)) {
@@ -250,16 +272,16 @@ function renderMatch() {
   const p = period(), area = $('#matchArea');
   if (!p.papers?.length) { area.innerHTML = ''; return; }
   const taken = new Set(p.papers.map(x => x.student).filter(Boolean));
-  const unmatched = p.roster.filter(s => !taken.has(s.id));
+  const unmatched = sortedRoster(p.roster).filter(s => !taken.has(s.id));
   const left = p.papers.filter(x => !x.student).length;
   area.innerHTML = `<div class="card"><div class="row between"><h2>Match names</h2><span class="small">${left ? left + ' papers left to match' : 'Every paper is matched.'}</span></div>
     <p class="small">Type part of the name and press Enter to take the top suggestion. Students with no paper will show as Missing in the report.</p>
-    ${unmatched.length ? '<div class="chipset">' + unmatched.map(s => `<span>${esc(s.name)}</span>`).join('') + '</div>' : ''}
+    ${unmatched.length ? '<div class="chipset">' + unmatched.map(s => `<span>${esc(showName(s))}</span>`).join('') + '</div>' : ''}
     <div class="mgrid">${p.papers.map((pp, i) => {
       const st = p.roster.find(s => s.id === pp.student), img = IMG[p.id]?.[i]?.name;
       return `<div class="mcard${st ? ' done' : ''}" data-pi="${i}"><div class="small">Paper ${i + 1}${pp.flags.length ? ' · <span class="flag">' + esc(pp.flags.join('; ')) + '</span>' : ''}</div>
         ${img ? `<img alt="Name written on paper ${i + 1}" src="${img}">` : '<p class="small">Reload the scan to see the name.</p>'}
-        ${st ? `<div class="row between"><b>${esc(st.name)}</b><button class="btn" data-unmatch="${i}">Change</button></div>`
+        ${st ? `<div class="row between"><b>${esc(showName(st))}</b><button class="btn" data-unmatch="${i}">Change</button></div>`
              : `<input data-mi="${i}" placeholder="${pp.ocr?.name?.ids?.length ? 'Press Enter to take the first name, or type' : 'Type a name…'}" autocomplete="off"><div class="sugs" data-sugs="${i}">${ocrSugs(p, i, taken)}</div>`}</div>`;
     }).join('')}</div></div>`;
 }
@@ -268,7 +290,7 @@ function showSugs(i) {
   const taken = new Set(p.papers.map(x => x.student).filter(Boolean));
   if (!inp.value.trim()) { box.innerHTML = ocrSugs(p, i, taken); return; }
   const list = nameMatches(inp.value, p.roster, taken);
-  box.innerHTML = list.map(s => `<button data-assign="${i}" data-sid="${esc(s.id)}">${esc(s.name)}${taken.has(s.id) ? ' (already used)' : ''}</button>`).join('');
+  box.innerHTML = list.map(s => `<button data-assign="${i}" data-sid="${esc(s.id)}">${esc(showName(s))}${taken.has(s.id) ? ' (already used)' : ''}</button>`).join('');
 }
 function assign(i, sid) {
   const p = period(), other = p.papers.findIndex(x => x.student === sid);
@@ -285,7 +307,7 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------------- grading ---------------- */
-const studentName = (p, pi) => p.roster.find(s => s.id === p.papers[pi].student)?.name || 'Paper ' + (pi + 1) + ' (no name matched)';
+const studentName = (p, pi) => { const s = p.roster.find(s => s.id === p.papers[pi].student); return s ? showName(s) : 'Paper ' + (pi + 1) + ' (no name matched)'; };
 // Answers are shown as groups: identical fill-in readings share one tile; everything else is one paper per tile.
 function items() {
   const p = period(), q = Q()[ui.qi], groups = [], byKey = new Map();
@@ -411,16 +433,16 @@ function renderReport() {
   const p = period();
   if (!S.key || !p) { $('#repTitle').textContent = 'Gradebook report'; $('#repNote').textContent = 'Load a key and add a period first.'; $('#repBody').innerHTML = ''; $('#qa').innerHTML = ''; renderScale(); return; }
   const tp = totPts(), papers = p.papers || [];
-  $('#repTitle').textContent = p.name + ' · in gradebook order';
+  $('#repTitle').textContent = p.name + ' · ' + SORT_LABEL[S.nameSort];
   const unmatched = papers.filter(x => !x.student).length;
   const waiting = papers.filter((x, pi) => Q().some(q => pending(p.id, pi, q))).length;
   $('#repNote').textContent = [unmatched ? `${unmatched} paper${unmatched > 1 ? 's are' : ' is'} not matched to a name yet (step 2).` : '',
     waiting ? `${waiting} paper${waiting > 1 ? 's have' : ' has'} answers still waiting for you; unscored answers count as 0 for now.` : papers.length ? 'Every paper is fully graded. Type straight down the column.' : 'No scan loaded for this period yet.'].filter(Boolean).join(' ');
-  $('#repBody').innerHTML = p.roster.map(s => {
+  $('#repBody').innerHTML = sortedRoster(p.roster).map(s => {
     const pi = papers.findIndex(x => x.student === s.id);
-    if (pi < 0) return `<tr class="miss"><td>${esc(s.name)}</td><td class="n">—</td><td class="n">—</td><td>—</td><td><span class="st m">Missing</span></td></tr>`;
+    if (pi < 0) return `<tr class="miss"><td>${esc(showName(s))}</td><td class="n">—</td><td class="n">—</td><td>—</td><td><span class="st m">Missing</span></td></tr>`;
     const pts = paperScore(p.id, pi), pc = tp ? pts / tp * 100 : 0, n = Q().filter(q => pending(p.id, pi, q)).length;
-    return `<tr><td>${esc(s.name)}</td><td class="n">${f2(pts)} / ${f2(tp)}</td><td class="n">${pc.toFixed(1)}</td><td><b>${letter(pc)}</b></td><td>${n ? `<span class="st p">${n} to review</span>` : '<span class="st r">Ready</span>'}</td></tr>`;
+    return `<tr><td>${esc(showName(s))}</td><td class="n">${f2(pts)} / ${f2(tp)}</td><td class="n">${pc.toFixed(1)}</td><td><b>${letter(pc)}</b></td><td>${n ? `<span class="st p">${n} to review</span>` : '<span class="st r">Ready</span>'}</td></tr>`;
   }).join('');
   $('#qa').innerHTML = Q().map(q => {
     const v = papers.map((x, pi) => effective(p.id, pi, q)).filter(x => x !== null);
@@ -447,7 +469,7 @@ $('#loadBackup').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
     const s = JSON.parse(await f.text()); if (s.version !== 1 || !Array.isArray(s.periods)) throw 0;
-    S = s; if (!S.calib) S.calib = JSON.parse(JSON.stringify(DEF_CALIB)); if (!S.calib2) S.calib2 = JSON.parse(JSON.stringify(DEF_CALIB2)); if (!S.printMode) S.printMode = 'duplex'; if (S.backFirst === undefined) S.backFirst = true; if (!S.ink) S.ink = '#b8322a'; if (!S.notes) S.notes = { load: '', flip: '' };
+    S = s; if (!S.calib) S.calib = JSON.parse(JSON.stringify(DEF_CALIB)); if (!S.calib2) S.calib2 = JSON.parse(JSON.stringify(DEF_CALIB2)); if (!S.printMode) S.printMode = 'duplex'; if (S.backFirst === undefined) S.backFirst = true; if (!S.nameSort) S.nameSort = 'first'; if (!S.ink) S.ink = '#b8322a'; if (!S.notes) S.notes = { load: '', flip: '' };
 if (S.notes.load2 === undefined) S.notes.load2 = 'Face up, right way up, first paper on top';
 if (!S.readerModel) S.readerModel = 'standard';
 if (S.readWritten === undefined) S.readWritten = true;
@@ -501,7 +523,7 @@ function ocrSugs(p, i, taken) {
   const ids = p.papers[i].ocr?.name?.ids; if (!ids) return '';
   const free = ids.filter(id => !taken.has(id)), list = (free.length ? free : ids).slice(0, 3);
   return list.map(id => p.roster.find(s => s.id === id)).filter(Boolean)
-    .map(s => `<button data-assign="${i}" data-sid="${esc(s.id)}">${esc(s.name)}${taken.has(s.id) ? ' (already used)' : ''}</button>`).join('');
+    .map(s => `<button data-assign="${i}" data-sid="${esc(s.id)}">${esc(showName(s))}${taken.has(s.id) ? ' (already used)' : ''}</button>`).join('');
 }
 const firstLast = n => n.includes(',') ? n.split(',').slice(1).join(' ').trim() + ' ' + n.split(',')[0].trim() : n;
 const caseForms = w => [...new Set([w, w[0].toUpperCase() + w.slice(1).toLowerCase(), w.toLowerCase(), w.toUpperCase()])];
@@ -660,7 +682,7 @@ async function makeCopies() {
   toast('Making copies…'); const zip = new JSZip();
   for (let pi = 0; pi < p.papers.length; pi++) {
     const entries = (p.scanMap || []).map((m, i) => m && m.pi === pi ? { ...entryFor(p, m), pdfIndex: i + 1 } : null).filter(Boolean);
-    const who = p.roster.find(s => s.id === p.papers[pi].student)?.name || `Paper ${pi + 1}`;
+    const st = p.roster.find(s => s.id === p.papers[pi].student), who = st ? showName(st) : `Paper ${pi + 1}`;
     const bytes = await PrintBack.digitalCopy(S.key, pdf, entries, S.ink, `${who} - ${S.key.title}`);
     zip.file(cleanName(`${who} - ${S.key.title}`) + '.pdf', bytes);
   }
@@ -699,7 +721,11 @@ document.addEventListener('change', async e => {
   }
 });
 
+function renderSortControls() { $$('.nameSortSel').forEach(x => { if (x !== document.activeElement) x.value = S.nameSort; }); }
+document.addEventListener('change', e => { if (e.target.classList?.contains('nameSortSel')) { S.nameSort = e.target.value; save(); render(); toast('Names ' + SORT_LABEL[S.nameSort]); } });
+
 function render() {
+  renderSortControls();
   if (ui.pid && !period()) ui.pid = S.periods[0]?.id || null;
   if (!ui.pid && S.periods.length) ui.pid = S.periods[0].id;
   if (ui.qi >= Q().length) ui.qi = 0;

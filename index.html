@@ -46,6 +46,7 @@
         <textarea id="pRoster" rows="7" placeholder="Alder, Avery&#10;Brightwater, Mateo&#10;…"></textarea>
         <div class="row"><button class="btn main" id="addPeriod">Add period</button><span id="pMsg" class="small"></span></div>
         <div id="periodList"></div>
+        <label class="small sortlbl" style="margin-top:12px">Sort names by <select class="nameSortSel" aria-label="Sort names by"><option value="first">First name</option><option value="last">Last name</option><option value="roster">Roster order (as pasted)</option></select></label>
       </div>
     </div>
     <div class="card">
@@ -120,7 +121,7 @@
     <div class="bar"><span class="small">Period</span><div class="seg periodSeg"></div></div>
     <div class="rep">
       <div>
-        <h2 id="repTitle"></h2>
+        <div class="row between"><h2 id="repTitle" style="margin:0"></h2><label class="small sortlbl">Sort names by <select class="nameSortSel" aria-label="Sort names by"><option value="first">First name</option><option value="last">Last name</option><option value="roster">Roster order (as pasted)</option></select></label></div>
         <p class="small" id="repNote"></p>
         <div class="tbl scroll"><table><thead><tr><th>Student</th><th class="r">Points</th><th class="r">%</th><th>Grade</th><th>Status</th></tr></thead><tbody id="repBody"></tbody></table></div>
       </div>

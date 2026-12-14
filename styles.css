@@ -129,3 +129,5 @@ label.small{display:block;margin-top:10px}
 .band{position:absolute;left:1%;right:1%;background:rgba(255,214,90,.38);border-radius:4px;mix-blend-mode:multiply;pointer-events:none}
 label.radio{display:flex;gap:6px;align-items:center;margin:0 12px 0 0}
 .tile{scroll-margin-top:calc(var(--hdr,0px) + 14px);scroll-margin-bottom:14px}
+.sortlbl{display:flex;gap:8px;align-items:center;white-space:nowrap}
+.sortlbl select{width:auto;padding:4px 8px;font-size:14px}
