@@ -223,6 +223,11 @@ const Vision = (() => {
   // opt.page: the worksheet page, chosen by hand. opt.found: corner points clicked by hand (scan pixels).
   async function processPage(pdfPage, key, opt = {}) {
     const scan = await render(pdfPage);
+    if (opt.Ms?.length) {   // use the alignment of nearby pages from the same scan (same side of the sheet)
+      let best = null;
+      for (const M of opt.Ms) { const sc = tickMatch(smooth(grayOf(warp(scan, M, key))), key, opt.page); if (!best || sc > best.sc) best = { sc, M }; }
+      return { ...result(scan, best.M, key, opt.page, { flipped: best.M[0] < 0 }, 0), borrowed: true };
+    }
     const found = opt.found || findBrackets(smooth(grayOf(scan)), key, S);
     let reason = Object.keys(found).length < 2 ? 'corners' : 'id', other = null, best = null;
     for (const h of HYP) {

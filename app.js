@@ -67,6 +67,7 @@ function suggestion(q, paper) {
   if (q.type === 'mc') {
     const r = paper.reads?.[q.n];
     if (r === undefined) return null;
+    if (paper.borrowed?.includes(q.page)) return { c: 'yellow', lvl: r === q.answer ? 1 : 0, why: (r ? 'Probably ' + r : 'Probably blank') + '; this page was hard to line up, so check it' };
     if (r === '') return { c: 'yellow', lvl: 0, why: 'No bubble filled' };
     if (r.includes('+')) return { c: 'yellow', lvl: 0, why: 'Two bubbles filled (' + r + ')' };
     return r === q.answer ? { c: 'green', lvl: 1, why: 'Bubbled ' + r + ', matches key' } : { c: 'red', lvl: 0, why: 'Bubbled ' + r + ', key is ' + q.answer };
@@ -224,6 +225,7 @@ function renderScans() {
     <label class="btn main">${sc ? 'Load a different scan' : 'Load scanned PDF'}<input type="file" id="scanFile" accept="application/pdf,.pdf" hidden></label></div>
     ${ui.busy ? `<p class="small" id="progText">Reading pages…</p><div class="prog"><div id="progBar"></div></div>` : ''}
     ${sc ? `<p class="small">${esc(sc.file)} · ${sc.pages} pages → <b>${p.papers.length} papers</b>${haveImg ? '' : ' · <b>Reload this PDF to see the papers</b> (scans are not stored in backups)'}</p>` : '<p class="small">Scan the stack 2-sided to a PDF, then load it here. Everything is read on this computer.</p>'}
+    ${(p.scanNotes || []).map(t => `<p class="small">${esc(t)}</p>`).join('')}
     ${skipped}
     ${flags.length ? '<p class="flag">' + flags.map(esc).join('<br>') + '</p>' : sc && !skipped ? '<p class="small">Every page found and in order.</p>' : ''}
     <div id="fixArea"></div>`;
@@ -256,39 +258,101 @@ function pageFlags(pages, total) {
   const miss = []; for (let n = 1; n <= total; n++) if (!pages.includes(n)) miss.push(n);
   return miss.length ? [`missing page${miss.length > 1 ? 's' : ''} ${miss.join(', ')}`] : [];
 }
-async function processScan(p, file) {
-  if (ui.busy) return; ui.busy = true; renderScans();
-  const key = S.key, imgs = [], papers = [], scanFlags = [], scanMap = [], jobs = [];
+// alignments of nearby pages on the same side of the sheet (closest first), to borrow for a page whose marks can't be read
+function nearbyMs(scanMap, idx, page) {
+  return scanMap.map((m, j) => m && m.page % 2 === page % 2 ? { M: m.M, d: Math.abs(j + 1 - idx) } : null).filter(Boolean).sort((a, b) => a.d - b.d).slice(0, 4).map(x => x.M);
+}
+// read a page we already know (worksheet page `page`): its own corners first, then borrowed alignments
+async function readKnown(pdf, idx, key, page, scanMap) {
+  const pg = await pdf.getPage(idx);
+  const r = await Vision.processPage(pg, key, { page });
+  if (!r.error) return r;
+  const Ms = nearbyMs(scanMap, idx, page);
+  return Ms.length ? Vision.processPage(pg, key, { page, Ms }) : r;
+}
+async function processScan(p, file, mode = 'position') {
+  if (ui.busy && mode === 'position') return; ui.busy = true; renderScans();
+  const key = S.key, N = key.pageCount, imgs = [], papers = [], scanFlags = [], jobs = [], notes = [];
   try {
-    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-    let cur = null, curImg = null;
-    for (let i = 1; i <= pdf.numPages; i++) {
+    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise, n = pdf.numPages, scanMap = new Array(n).fill(null);
+    // Position mode: the stack goes through in order, so PDF page i is worksheet page ((i-1) % N) + 1 of paper floor((i-1) / N).
+    // The page-ID marks only double-check it. If they disagree, the stack isn't in order: read again by the ID marks.
+    if (mode === 'position' && n % N !== 0) mode = 'id';
+    const retry = [], sheets = N > 1 && n % 2 === 0, other = pg => pg % 2 ? pg + 1 : pg - 1;
+    let cur = null, curImg = null, sheet = null, lastSheet = 0;
+    for (let i = 1; i <= n; i++) {
       const pt = $('#progText'), pb = $('#progBar');
-      if (pt) pt.textContent = `Reading page ${i} of ${pdf.numPages}…`; if (pb) pb.style.width = (i / pdf.numPages * 100) + '%';
+      if (pt) pt.textContent = `Reading page ${i} of ${n}…`; if (pb) pb.style.width = (i / n * 100) + '%';
       const r = await Vision.processPage(await pdf.getPage(i), key);
-      if (r.error) { scanFlags.push({ idx: i, msg: r.error }); scanMap.push(null); continue; }
-      if (r.page === 1 || !cur || r.page <= cur.pages[cur.pages.length - 1]) {
-        if (cur && cur.pages.length < key.pageCount) cur.flags.push(`missing page${key.pageCount - cur.pages.length > 1 ? 's' : ''} (has ${cur.pages.join(', ')})`);
-        cur = { pages: [], reads: {}, student: null, flags: [] }; curImg = { name: null, q: {} };
-        papers.push(cur); imgs.push(curImg);
-        if (r.page !== 1) cur.flags.push(`starts at worksheet page ${r.page}; page 1 is missing`);
-      } else if (r.page > cur.pages[cur.pages.length - 1] + 1) cur.flags.push(`worksheet page ${cur.pages[cur.pages.length - 1] + 1} is missing`);
-      cur.pages.push(r.page);
-      scanMap.push({ pi: papers.length - 1, page: r.page, M: r.M });
-      addPageTo(key, cur, curImg, papers.length - 1, r, jobs);
+      if (mode === 'position') {
+        const pi = Math.floor((i - 1) / N), exp = (i - 1) % N + 1;
+        if (!papers[pi]) { papers[pi] = { pages: [], reads: {}, student: null, flags: [] }; imgs[pi] = { name: null, q: {} }; }
+        if (r.error) {
+          if (r.reason === 'other') scanFlags.push({ idx: i, msg: r.error });
+          else retry.push({ i, pi, exp });
+          continue;
+        }
+        if (r.page !== exp) { ui.busy = false; return processScan(p, file, 'id'); }   // not in stack order
+        papers[pi].pages.push(exp); scanMap[i - 1] = { pi, page: exp, M: r.M };
+        addPageTo(key, papers[pi], imgs[pi], pi, r, jobs);
+      } else if (sheets) {
+        // by sheet: both sides of one sheet always belong to the same paper, whichever side came first
+        if (i % 2 === 1) sheet = { pi: null, first: null, pending: null };
+        if (r.error) {
+          if (r.reason === 'other') { scanFlags.push({ idx: i, msg: r.error }); continue; }
+          if (sheet.pi !== null) retry.push({ i, pi: sheet.pi, exp: other(sheet.first) });
+          else if (i % 2 === 1) sheet.pending = i;
+          else scanFlags.push({ idx: i, msg: 'Neither side of this sheet could be read' }), sheet.pending && scanFlags.push({ idx: sheet.pending, msg: 'Neither side of this sheet could be read' });
+          continue;
+        }
+        const sh = Math.ceil(r.page / 2);
+        if (sheet.pi === null) {
+          if (!cur || sh === 1 || sh <= lastSheet) { cur = { pages: [], reads: {}, student: null, flags: [] }; curImg = { name: null, q: {} }; papers.push(cur); imgs.push(curImg); }
+          lastSheet = sh; sheet.pi = papers.length - 1; sheet.first = r.page;
+          if (sheet.pending) retry.push({ i: sheet.pending, pi: sheet.pi, exp: other(r.page) });
+        }
+        const pp = papers[sheet.pi];
+        if (pp.pages.includes(r.page)) { scanFlags.push({ idx: i, msg: `This is a second copy of worksheet page ${r.page} for the same paper` }); continue; }
+        pp.pages.push(r.page); pp.pages.sort((a, b) => a - b);
+        scanMap[i - 1] = { pi: sheet.pi, page: r.page, M: r.M };
+        addPageTo(key, pp, imgs[sheet.pi], sheet.pi, r, jobs);
+      } else {
+        if (r.error) { scanFlags.push({ idx: i, msg: r.error }); continue; }
+        if (r.page === 1 || !cur || r.page <= cur.pages[cur.pages.length - 1]) {
+          cur = { pages: [], reads: {}, student: null, flags: [] }; curImg = { name: null, q: {} };
+          papers.push(cur); imgs.push(curImg);
+        }
+        cur.pages.push(r.page);
+        scanMap[i - 1] = { pi: papers.length - 1, page: r.page, M: r.M };
+        addPageTo(key, cur, curImg, papers.length - 1, r, jobs);
+      }
       await new Promise(res => setTimeout(res, 0));
     }
-    if (cur && cur.pages.length < key.pageCount && !cur.flags.some(f => f.startsWith('missing'))) cur.flags.push(`missing the last page${key.pageCount - cur.pages.length > 1 ? 's' : ''}`);
+    // pages whose own marks couldn't be read: their place in the stack says which page they are
+    let fixed = 0;
+    for (const t of retry) {
+      const r = await readKnown(pdf, t.i, key, t.exp, scanMap);
+      if (r.error) { scanFlags.push({ idx: t.i, msg: 'Could not line this page up' }); continue; }
+      fixed++; if (r.borrowed) (papers[t.pi].borrowed = papers[t.pi].borrowed || []).push(t.exp);
+      papers[t.pi].pages.push(t.exp); papers[t.pi].pages.sort((a, b) => a - b);
+      scanMap[t.i - 1] = { pi: t.pi, page: t.exp, M: r.M };
+      addPageTo(key, papers[t.pi], imgs[t.pi], t.pi, r, jobs);
+    }
+    const nb = papers.reduce((a, pp) => a + (pp.borrowed?.length || 0), 0);
+    if (fixed) notes.push(`${fixed} page${fixed > 1 ? 's' : ''} had hard-to-read ID marks and ${fixed > 1 ? 'were' : 'was'} read from ${fixed > 1 ? 'their' : 'its'} place in the stack.` +
+      (nb ? ` ${nb === 1 ? 'One was' : nb + ' were'} hard to line up, so ${nb === 1 ? 'its' : 'their'} multiple-choice answers are marked yellow for you to check.` : ' Nothing for you to do.'));
+    if (mode === 'id') notes.push('Some sheets were not in the usual order (for example, a sheet went through face-down), so each sheet was placed by its ID marks.');
+    papers.forEach(pp => pp.flags = pageFlags(pp.pages, N));
     const same = p.scan && p.scan.file === file.name && p.scan.size === file.size && p.papers.length === papers.length;
     if (same) papers.forEach((pp, i) => { pp.student = p.papers[i].student; if (p.papers[i].ocr) pp.ocr = p.papers[i].ocr; });
     else Object.keys(S.grades).forEach(k => { if (k.startsWith(p.id + '|')) delete S.grades[k]; });
-    p.papers = papers; p.scanFlags = []; p.skipped = scanFlags; ui.fix = null; p.scanMap = scanMap; p.scan = { file: file.name, size: file.size, pages: pdf.numPages };
+    p.papers = papers; p.scanFlags = []; p.skipped = scanFlags; p.scanNotes = notes; ui.fix = null; p.scanMap = scanMap; p.scan = { file: file.name, size: file.size, pages: n };
     IMG[p.id] = imgs; PDFS[p.id] = pdf;
     // handwriting jobs: skip anything already read (a reloaded scan keeps its readings)
     const order = { name: 0, fill: 1, line: 2 };
     OCR.jobs[p.id] = jobs.filter(j => { const o = papers[j.pi].ocr; return !(o && (j.kind === 'name' ? o.name !== undefined : o.q?.[j.n] !== undefined)); }).sort((x, y) => order[x.kind] - order[y.kind]);
     save(); setTimeout(() => runOCR(p.id), 50);
-    toast(`${papers.length} papers read from ${pdf.numPages} pages` + (same ? '; names and grades restored' : ''));
+    toast(`${papers.length} papers read from ${n} pages` + (same ? '; names and grades restored' : ''));
   } catch (err) { console.error(err); toast('Could not read that PDF.'); }
   ui.busy = false; render();
 }
@@ -333,28 +397,21 @@ function renderFix() {
       <label class="small">2. Whose paper <select id="fixPaper">${opts}</select></label></div>
     ${free.length ? `<p class="small">${free.length === 1 ? 'Only one paper is' : free.length + ' papers are'} missing page ${pg}${free.length === 1 ? ', so it is picked for you' : '; the closest one in the stack is picked'}.</p>`
       : `<p class="flag">Every paper already has a page ${pg}. That usually means a sheet went through the scanner face-down, so its back was attached to the wrong paper. Check the flags above for a paper missing a page, or turn that sheet over and scan the stack again.</p>`}
-    <p class="small" id="fixHint">${f.clicks.length ? `${f.clicks.length} of 3 corners clicked. <button class="linkbtn" id="fixClear">Start over</button>` : ''}</p>
     ${f.msg ? `<p class="flag">${esc(f.msg)}</p>` : ''}
     <div class="row"><button class="btn main" id="fixGo">Use this page</button><button class="btn" id="fixCancel">Cancel</button></div>
     <div class="fixpic"><canvas id="fixCanvas"></canvas></div></div>`;
   const c = $('#fixCanvas'); c.width = f.img.width; c.height = f.img.height;
   const x = c.getContext('2d'); x.drawImage(f.img, 0, 0);
-  x.fillStyle = '#d0342c'; f.clicks.forEach(([cx, cy]) => { x.beginPath(); x.arc(cx, cy, 9, 0, 7); x.fill(); });
+
 }
 async function applyFix() {
   const p = period(), f = ui.fix, key = S.key; if (!f) return;
   const page = f.page, paper = f.paper;
   if (paper === null) { f.msg = 'Choose whose paper this page is from first.'; return renderFix(); }
   if (paper !== 'new' && p.papers[paper].pages.includes(page)) { f.msg = `Paper ${paper + 1} already has page ${page}. Pick a different paper or page.`; return renderFix(); }
-  let found;
-  if (f.clicks.length) {
-    if (f.clicks.length < 3) { f.msg = 'Click all three corner marks first.'; return renderFix(); }
-    found = {}; f.clicks.forEach(([cx, cy]) => found[(cy < f.img.height / 2 ? 'T' : 'B') + (cx < f.img.width / 2 ? 'L' : 'R')] = [cx, cy]);
-    if (Object.keys(found).length < 3) { f.msg = 'Two clicks landed in the same corner. Start over and click one mark in each of three corners.'; f.clicks = []; return renderFix(); }
-  }
   f.msg = 'Lining it up…'; renderFix();
-  const r = await Vision.processPage(await PDFS[p.id].getPage(f.idx), key, { page, found });
-  if (r.error) { f.msg = 'I couldn\'t line this page up on my own. Click the three L-shaped corner marks on the page below (the fourth corner has none), then press Use this page.'; f.clicks = []; return renderFix(); }
+  const r = await readKnown(PDFS[p.id], f.idx, key, page, p.scanMap || []);
+  if (r.error) { f.msg = 'This page could not be read. Grade this paper by hand, or rescan the sheet.'; return renderFix(); }
   let pi = paper;
   if (paper === 'new') { p.papers.push({ pages: [], reads: {}, student: null, flags: [] }); (IMG[p.id] = IMG[p.id] || []).push({ name: null, q: {} }); pi = p.papers.length - 1; }
   const cur = p.papers[pi], img = (IMG[p.id][pi] = IMG[p.id][pi] || { name: null, q: {} }), jobs = [];
@@ -370,15 +427,6 @@ document.addEventListener('click', e => {
   if (t.dataset.fixpg) openFix(+t.dataset.fixpg);
   if (t.id === 'fixGo') applyFix();
   if (t.id === 'fixCancel') { ui.fix = null; renderScans(); }
-  if (t.id === 'fixClear') { ui.fix.clicks = []; ui.fix.msg = ''; renderFix(); }
-});
-document.addEventListener('click', e => {
-  if (e.target.id !== 'fixCanvas' || !ui.fix) return;
-  const c = e.target, b = c.getBoundingClientRect(), f = ui.fix;
-  if (f.clicks.length >= 3) return;
-  f.clicks.push([(e.clientX - b.left) * c.width / b.width, (e.clientY - b.top) * c.height / b.height]);
-  const x = c.getContext('2d'); x.fillStyle = '#d0342c'; const [cx, cy] = f.clicks[f.clicks.length - 1]; x.beginPath(); x.arc(cx, cy, 9, 0, 7); x.fill();
-  const h = $('#fixHint'); if (h) h.innerHTML = `${f.clicks.length} of 3 corners clicked. <button class="linkbtn" id="fixClear">Start over</button>`;
 });
 document.addEventListener('change', e => {
   if (!ui.fix) return;

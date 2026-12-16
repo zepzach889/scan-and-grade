@@ -141,5 +141,5 @@ label.radio{display:flex;gap:6px;align-items:center;margin:0 12px 0 0}
 .fixbox .row label{display:flex;flex-direction:column;gap:2px;min-width:0}
 .fixbox select{width:auto;max-width:100%}
 .fixpic{margin-top:10px;max-width:640px;border:1px solid var(--line)}
-.fixpic canvas{display:block;width:100%;height:auto;cursor:crosshair;background:#fff}
+.fixpic canvas{display:block;width:100%;height:auto;background:#fff}
 #slipOrder{width:auto}
