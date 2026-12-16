@@ -11,6 +11,19 @@ const Vision = (() => {
     return { g, w, h };
   }
 
+  // Soften the page slightly (a 5-pixel box blur). Copiers that scan in black-and-white "halftone" or
+  // dithered modes turn gray ink and thin lines into scattered dots; blurring turns the dots back into gray.
+  function smooth(G, r = 2) {
+    const { g, w, h } = G, t = new Float32Array(w * h), o = new Uint8Array(w * h), n = 2 * r + 1;
+    for (let y = 0; y < h; y++) { const row = y * w; let s = 0;
+      for (let x = -r; x <= r; x++) s += g[row + Math.min(w - 1, Math.max(0, x))];
+      for (let x = 0; x < w; x++) { t[row + x] = s / n; s += g[row + Math.min(w - 1, x + r + 1)] - g[row + Math.max(0, x - r)]; } }
+    for (let x = 0; x < w; x++) { let s = 0;
+      for (let y = -r; y <= r; y++) s += t[Math.min(h - 1, Math.max(0, y)) * w + x];
+      for (let y = 0; y < h; y++) { o[y * w + x] = s / n; s += t[Math.min(h - 1, y + r + 1) * w + x] - t[Math.max(0, y - r) * w + x]; } }
+    return { g: o, w, h };
+  }
+
   function levels(G) {
     const hist = new Uint32Array(256), step = 7;
     for (let i = 0; i < G.g.length; i += step) hist[G.g[i]]++;
@@ -183,7 +196,7 @@ const Vision = (() => {
     const vp = pdfPage.getViewport({ scale: S });
     const scan = document.createElement('canvas'); scan.width = Math.round(vp.width); scan.height = Math.round(vp.height);
     await pdfPage.render({ canvasContext: scan.getContext('2d', { willReadFrequently: true }), viewport: vp }).promise;
-    const G = grayOf(scan), found = findBrackets(G, key, S);
+    const G = smooth(grayOf(scan)), found = findBrackets(G, key, S);
     for (const h of HYP) {
       const ks = Object.keys(h.map).filter(k => found[k]);
       if (ks.length < 2) continue;
@@ -191,7 +204,7 @@ const Vision = (() => {
       const src = ks.map(k => found[k]), dst = ks.map(k => exp[h.map[k]]);
       const M = ks.length >= 3 ? solveAffine(src.slice(0, 3), dst.slice(0, 3)) : solveSimilarity(src, dst);
       if (!M) continue;
-      const canvas = warp(scan, M, key), CG = grayOf(canvas), id = readTicks(CG, key);
+      const canvas = warp(scan, M, key), CG = smooth(grayOf(canvas)), id = readTicks(CG, key);
       if (!id || id.code !== key.code || id.page < 1 || id.page > key.pageCount) continue;
       if ((id.page % 2 === 1) !== (h.side === 'front')) continue;
       return { page: id.page, flipped: !!h.flipped, canvas, G: CG, corners: ks.length, M: M.map(v => +v.toFixed(6)) };
