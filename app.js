@@ -300,21 +300,40 @@ function guessFor(p, idx) {   // which paper and page a skipped PDF page probabl
   if (prev && prev.page < N) return { paper: prev.pi, page: prev.page + 1 };
   return { paper: 'new', page: 1 };
 }
+// the paper closest in the stack to this PDF page that is missing worksheet page pg (null if none)
+function nearestFree(p, idx, pg) {
+  const near = (p.scanMap || []).slice(0, idx - 1).reverse().find(Boolean)?.pi ?? 0;
+  const free = p.papers.map((x, i) => i).filter(i => !p.papers[i].pages.includes(pg)).sort((a, b) => Math.abs(a - near) - Math.abs(b - near));
+  return free.length ? free[0] : null;
+}
+function fixGuess(p, idx) {
+  const g = guessFor(p, idx);
+  if (g.paper !== 'new' && !p.papers[g.paper].pages.includes(g.page)) return g;
+  return { paper: nearestFree(p, idx, g.page), page: g.page };
+}
 async function openFix(idx) {
   const p = period(); if (!PDFS[p.id]) return;
-  const g = guessFor(p, idx);
+  const g = fixGuess(p, idx);
   ui.fix = { idx, paper: g.paper, page: g.page, clicks: [], msg: '', img: await Vision.pageImage(await PDFS[p.id].getPage(idx)) };
   renderScans(); $('#fixArea')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 function renderFix() {
   const box = $('#fixArea'), f = ui.fix, p = period(); if (!box) return;
   if (!f || !p?.papers) { box.innerHTML = ''; return; }
-  const opts = p.papers.map((x, i) => `<option value="${i}"${f.paper === i ? ' selected' : ''}>Paper ${i + 1}${x.student ? ' · ' + esc(studentName(p, i)) : ''} (has page${x.pages.length > 1 ? 's' : ''} ${x.pages.join(', ') || 'none'})</option>`).join('')
-    + `<option value="new"${f.paper === 'new' ? ' selected' : ''}>A new paper (its other pages were skipped too)</option>`;
-  box.innerHTML = `<div class="fixbox"><h3>Fix PDF page ${f.idx}</h3>
-    <div class="row"><label class="small">This page belongs to <select id="fixPaper">${opts}</select></label>
-      <label class="small">Worksheet page <select id="fixPage">${Array.from({ length: S.key.pageCount }, (_, i) => `<option${f.page === i + 1 ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></label></div>
-    <p class="small" id="fixHint">${f.clicks.length ? `${f.clicks.length} of 3 corners clicked. <button class="linkbtn" id="fixClear">Start over</button>` : 'I picked my best guess from the pages around it. Check it against the page below.'}</p>
+  const pg = f.page, lab = i => `Paper ${i + 1} · ${p.papers[i].student ? esc(studentName(p, i)) : 'no name matched yet'}`;
+  const free = p.papers.map((x, i) => i).filter(i => !p.papers[i].pages.includes(pg)), full = p.papers.map((x, i) => i).filter(i => p.papers[i].pages.includes(pg));
+  if (f.paper !== 'new' && !free.includes(f.paper)) f.paper = nearestFree(p, f.idx, pg);
+  const opt = (i, dis) => `<option value="${i}"${f.paper === i ? ' selected' : ''}${dis ? ' disabled' : ''}>${lab(i)}</option>`;
+  const opts = (f.paper === null ? '<option value="" selected disabled>Choose a paper…</option>' : '') + (free.length ? `<optgroup label="Missing page ${pg}">${free.map(i => opt(i)).join('')}</optgroup>` : '')
+    + `<optgroup label="Other"><option value="new"${f.paper === 'new' ? ' selected' : ''}>A paper that isn't listed (none of its pages were read)</option></optgroup>`
+    + (full.length ? `<optgroup label="Already have page ${pg}">${full.map(i => opt(i, true)).join('')}</optgroup>` : '');
+  box.innerHTML = `<div class="fixbox"><h3>Which paper is PDF page ${f.idx} from?</h3>
+    <p class="small">This page was skipped when the scan was read. Look at the page below, choose which worksheet page it is and whose paper it belongs to, then press <b>Use this page</b>.</p>
+    <div class="row"><label class="small">1. Worksheet page <select id="fixPage">${Array.from({ length: S.key.pageCount }, (_, i) => `<option${pg === i + 1 ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></label>
+      <label class="small">2. Whose paper <select id="fixPaper">${opts}</select></label></div>
+    ${free.length ? `<p class="small">${free.length === 1 ? 'Only one paper is' : free.length + ' papers are'} missing page ${pg}${free.length === 1 ? ', so it is picked for you' : '; the closest one in the stack is picked'}.</p>`
+      : `<p class="flag">Every paper already has a page ${pg}. That usually means a sheet went through the scanner face-down, so its back was attached to the wrong paper. Check the flags above for a paper missing a page, or turn that sheet over and scan the stack again.</p>`}
+    <p class="small" id="fixHint">${f.clicks.length ? `${f.clicks.length} of 3 corners clicked. <button class="linkbtn" id="fixClear">Start over</button>` : ''}</p>
     ${f.msg ? `<p class="flag">${esc(f.msg)}</p>` : ''}
     <div class="row"><button class="btn main" id="fixGo">Use this page</button><button class="btn" id="fixCancel">Cancel</button></div>
     <div class="fixpic"><canvas id="fixCanvas"></canvas></div></div>`;
@@ -325,6 +344,7 @@ function renderFix() {
 async function applyFix() {
   const p = period(), f = ui.fix, key = S.key; if (!f) return;
   const page = f.page, paper = f.paper;
+  if (paper === null) { f.msg = 'Choose whose paper this page is from first.'; return renderFix(); }
   if (paper !== 'new' && p.papers[paper].pages.includes(page)) { f.msg = `Paper ${paper + 1} already has page ${page}. Pick a different paper or page.`; return renderFix(); }
   let found;
   if (f.clicks.length) {
@@ -363,7 +383,7 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   if (!ui.fix) return;
   if (e.target.id === 'fixPaper') ui.fix.paper = e.target.value === 'new' ? 'new' : +e.target.value;
-  if (e.target.id === 'fixPage') ui.fix.page = +e.target.value;
+  if (e.target.id === 'fixPage') { ui.fix.page = +e.target.value; ui.fix.paper = nearestFree(period(), ui.fix.idx, ui.fix.page); ui.fix.msg = ''; renderFix(); }
 });
 
 function renderMatch() {
