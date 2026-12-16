@@ -14,40 +14,69 @@ const PrintBack = (() => {
   const toPaper = (Minv, x, y) => { const [px, py] = ap(Minv, x * S, y * S); return [px / S, py / S]; };
 
   /* ---------- layout: what to draw on one worksheet page, in canonical points ---------- */
+  function wrap(font, text, size, width) {
+    const lines = []; let line = '';
+    for (const w of safe(text).split(' ')) {
+      const t = line ? line + ' ' + w : w;
+      if (font.widthOfTextAtSize(t, size) > width && line) { lines.push(line); line = w; } else line = t;
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
   function layoutPage(key, page, data, font, bold) {
     const H = key.pageSize[1], [lx0, lx1] = key.teacherLane, lc = (lx0 + lx1) / 2, laneW = lx1 - lx0 - 6, items = [];
     const qs = key.questions.filter(q => q.page === page);
     // blanks that share a printed line get one compact row of numbered marks ("7 ✓  8 ✗") instead of full marks
     const rows = {};
     qs.forEach(q => { const k = Math.round((H - q.box[3]) / 4); (rows[k] = rows[k] || []).push(q); });
-    const shared = new Set(Object.values(rows).filter(r => r.length > 1).flat().map(q => q.n));
+    const tops = Object.values(rows).map(r => H - r[0].box[3]).sort((a, b) => a - b);
+    const nextTop = y => tops.find(t => t > y + 1) ?? H - 0.95 * IN;
+    // answer + comment lines under a mark, cut off before the next question's mark
+    const notes = (qTop, y, list) => {
+      const room = Math.max(1, Math.floor((nextTop(qTop) - y - 2) / 7)), out = [];
+      for (const [txt, b] of list) {
+        // the correct answer stays on one line: shrink it to fit the lane (down to 4.5 pt) before wrapping
+        const w = b ? bold.widthOfTextAtSize(safe(txt), 6.5) : 0;
+        if (b && w > laneW && 6.5 * laneW / w >= 4.5) { out.push([safe(txt), true, 6.5 * laneW / w]); continue; }
+        for (const l of wrap(b ? bold : font, txt, b ? 6.5 : 6, laneW)) out.push([l, b, b ? 6.5 : 6]);
+      }
+      if (out.length > room) {   // not enough room before the next question: end with "..." (the slips and report have the full text)
+        const keep = out.slice(0, room), last = keep[room - 1];
+        let t = last[0]; const f = last[1] ? bold : font;
+        while (t.length > 1 && f.widthOfTextAtSize(t + '...', last[2]) > laneW) t = t.slice(0, -1);
+        keep[room - 1] = [t.trimEnd() + '...', last[1], last[2]]; out.length = 0; out.push(...keep);
+      }
+      if (out.length) items.push({ k: 'lines', x: lx0 + 3, y, lines: out });
+    };
     for (const r of Object.values(rows)) if (r.length > 1) {
-      const list = r.sort((a, b) => a.box[0] - b.box[0]).map(q => data.marks[q.n] && { n: q.n, lvl: data.marks[q.n].lvl }).filter(Boolean);
-      if (list.length) items.push({ k: 'multi', x: lx0 + 3, y: H - r[0].box[3] + 8, list });
+      const sorted = r.sort((a, b) => a.box[0] - b.box[0]);
+      const list = sorted.map(q => data.marks[q.n] && { n: q.n, lvl: data.marks[q.n].lvl }).filter(Boolean);
+      if (!list.length) continue;
+      const y = H - r[0].box[3] + 8;
+      items.push({ k: 'multi', x: lx0 + 3, y, list });
+      const extra = [];
+      sorted.forEach(q => { const m = data.marks[q.n]; if (!m) return;
+        if (m.ans) extra.push([q.n + ': Ans: ' + m.ans, true]);
+        m.comments.forEach(c => extra.push([q.n + ': ' + c, false])); });
+      notes(H - r[0].box[3], y + Math.ceil(list.length / 2) * 9 + 1, extra);
     }
-    qs.filter(q => !shared.has(q.n)).forEach((q, i, arr) => {
+    const shared = new Set(Object.values(rows).filter(r => r.length > 1).flat().map(q => q.n));
+    qs.filter(q => !shared.has(q.n)).forEach(q => {
       const m = data.marks[q.n]; if (!m) return;
       const top = H - q.box[3];
-      const next = arr[i + 1] ? H - arr[i + 1].box[3] : H - 0.95 * IN;
       items.push({ k: 'mark', lvl: m.lvl, x: lc - 9, y: top + 8, pts: m.ptsText });
-      if (m.comments.length) {
-        const lines = [];
-        for (const c of m.comments) {
-          let line = '';
-          for (const w of safe(c).split(' ')) {
-            const t = line ? line + ' ' + w : w;
-            if (font.widthOfTextAtSize(t, 6) > laneW && line) { lines.push(line); line = w; } else line = t;
-          }
-          if (line) lines.push(line);
-        }
-        const room = Math.max(1, Math.floor((next - (top + 21) - 2) / 7));
-        items.push({ k: 'comment', x: lx0 + 3, y: top + 21, lines: lines.slice(0, room) });
-      }
+      notes(top, top + 21, [...(m.ans ? [['Ans: ' + m.ans, true]] : []), ...m.comments.map(c => [c, false])]);
     });
     if (page === key.gradeBox.page && data.score) {
       const [gx0, gy0, gx1] = key.gradeBox.box, base = H - (gy0 + 13);
       items.push({ k: 'text', s: data.score, x: gx0 + 0.6 * IN, y: base, size: 13, bold: true, align: 'right' });
       items.push({ k: 'text', s: data.letter, x: gx1 - 0.24 * IN, y: base, size: 14, bold: true, align: 'center' });
+    }
+    // overall note: one line across the top margin of the name page, clear of the staple corner and the Grade box
+    if (data.note && key.nameBox && page === key.nameBox.page) {
+      const x0 = 1.4 * IN, x1 = key.gradeBox.box[0] - 0.15 * IN, y = H - key.nameBox.box[3] - 2, s = safe(data.note);
+      const size = Math.max(6.5, Math.min(10, 10 * (x1 - x0) / Math.max(1, bold.widthOfTextAtSize(s, 10))));
+      items.push({ k: 'text', s, x: x0, y, size, bold: true, align: 'left' });
     }
     if (data.tag) items.push({ k: 'text', s: safe(data.tag), x: lc, y: H - 1.0 * IN, size: 5.5, bold: false, align: 'center', faint: true });
     return items;
@@ -71,7 +100,7 @@ const PrintBack = (() => {
           else if (m.lvl === 0) { B.line(sx - 3, cy - 3, sx + 3, cy + 3, 1.2); B.line(sx - 3, cy + 3, sx + 3, cy - 3, 1.2); }
           else B.text('½', sx, cy + 3, 8, true, 'center');
         });
-      } else if (it.k === 'comment') it.lines.forEach((l, i) => B.text(l, x, y + i * 7, 6, false, 'left'));
+      } else if (it.k === 'lines') it.lines.forEach(([l, b, size], i) => B.text(l, x, y + i * 7, size, b, 'left'));
       else B.text(it.s, x, y, it.size, it.bold, it.align, it.faint);
     }
   }
@@ -196,5 +225,5 @@ const PrintBack = (() => {
     return { calib: out, notes };
   }
 
-  return { buildPass, buildDuplex, digitalCopy, preview, calibrationSheet, measureCalibration, safe };
+  return { buildPass, buildDuplex, digitalCopy, preview, calibrationSheet, measureCalibration, safe, wrap, fonts };
 })();

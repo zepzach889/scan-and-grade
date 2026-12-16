@@ -109,6 +109,7 @@
             <kbd>N</kbd><span>No credit</span>
             <kbd>C</kbd><span>Not complete sentences: drops one level + comment</span>
             <kbd>1–6</kbd><span>Add or remove a comment</span>
+            <span></span><span class="small">Typing in a comment or note box doesn't trigger these keys.</span>
           </div>
           <label class="small check"><input type="checkbox" id="auto" checked> Auto-advance when a question is finished</label>
         </div>
@@ -123,6 +124,8 @@
       <div>
         <div class="row between"><h2 id="repTitle" style="margin:0"></h2><label class="small sortlbl">Sort names by <select class="nameSortSel" aria-label="Sort names by"><option value="first">First name</option><option value="last">Last name</option><option value="roster">Roster order (as pasted)</option></select></label></div>
         <p class="small" id="repNote"></p>
+        <div class="row"><button class="btn main" id="repOne">Download report (PDF)</button><button class="btn" id="repAll">All periods (PDF)</button>
+          <span class="small">Scores, a question-by-question grid, and which questions each student missed.</span></div>
         <div class="tbl scroll"><table><thead><tr><th>Student</th><th class="r">Points</th><th class="r">%</th><th>Grade</th><th>Status</th></tr></thead><tbody id="repBody"></tbody></table></div>
       </div>
       <div>
@@ -133,11 +136,6 @@
           <summary>Letter grade scale</summary>
           <p class="small">Lowest percentage for each grade.</p>
           <div class="scale" id="scale"></div>
-        </details>
-        <details class="card">
-          <summary>Comment bank</summary>
-          <p class="small">One comment per line; the first six get number keys. Comment 1 is the one the C key adds.</p>
-          <textarea id="commentsBox" rows="7"></textarea>
         </details>
       </div>
     </div>
@@ -189,6 +187,7 @@
 <script src="lib/jszip.min.js"></script>
 <script src="vision.js"></script>
 <script src="printback.js"></script>
+<script src="reports.js"></script>
 <script src="reader.js"></script>
 <script src="app.js"></script>
 </body>

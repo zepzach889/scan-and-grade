@@ -30,6 +30,9 @@ if (S.notes.load2 === undefined) S.notes.load2 = 'Face up, right way up, first p
 if (!S.readerModel) S.readerModel = 'standard';
 if (S.readWritten === undefined) S.readWritten = true;
 if (S.ocrV !== 2) { S.periods.forEach(p => (p.papers || []).forEach(pp => delete pp.ocr)); S.ocrV = 2; }
+// 3.6: comments used to be saved as positions in the comment list; save their words instead
+function fixComments() { Object.values(S.grades || {}).forEach(g => { if (g.cm) g.cm = g.cm.map(c => typeof c === 'number' ? S.comments[c] : c).filter(Boolean); }); }
+fixComments(); save();
 const ui = { tab: 'setup', pid: S.periods[0]?.id || null, qi: 0, filter: 'all', sel: 0, lastSel: {}, busy: false };
 
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.h); toast.h = setTimeout(() => e.classList.remove('on'), 2200); }
@@ -88,6 +91,14 @@ function effective(pid, pi, q) {
 }
 const period_by = pid => S.periods.find(p => p.id === pid);
 const pending = (pid, pi, q) => effective(pid, pi, q) === null;
+// the overall note for a whole paper (prints across the top of page 1)
+const noteOf = (pid, pi) => S.grades[gk(pid, pi, 'note')]?.note || '';
+function setNote(pid, pi, t) { const k = gk(pid, pi, 'note'); if (t) S.grades[k] = { lvl: null, cm: [], note: t }; else delete S.grades[k]; }
+// every comment on one answer: bank comments + the teacher's own
+const commentsOf = g => g ? [...(g.cm || []), ...(g.own ? [g.own] : [])] : [];
+const showAns = () => S.key?.showAns !== false;
+// the correct answer to print beside a missed question (multiple choice and fill-ins only)
+const ansText = q => q.type === 'mc' ? q.answer : q.type === 'fill' ? (q.accept || [])[0] || '' : '';
 const paperScore = (pid, pi) => Q().reduce((a, q) => a + (q.pts || 0) * (effective(pid, pi, q) || 0), 0);
 
 /* ---------------- rosters ---------------- */
@@ -207,36 +218,24 @@ function renderScans() {
   if (!S.key || !p) { $('#scanCard').innerHTML = '<p class="empty">Load a key and add a period in Setup first.</p>'; $('#matchArea').innerHTML = ''; return; }
   const sc = p.scan, haveImg = !!IMG[p.id];
   const flags = (p.papers || []).flatMap((pp, i) => pp.flags.map(f => `Paper ${i + 1}: ${f}`)).concat(p.scanFlags || []);
+  const skipped = (p.skipped || []).map(s => `<div class="skip"><span class="flag">PDF page ${s.idx}: ${esc(s.msg)}. It was skipped.</span>
+      ${PDFS[p.id] ? `<button class="btn" data-fixpg="${s.idx}">Fix this page</button>` : '<span class="small">Reload the scan to fix it.</span>'}</div>`).join('');
   $('#scanCard').innerHTML = `<div class="row between"><h2>${esc(p.name)} scan</h2>
     <label class="btn main">${sc ? 'Load a different scan' : 'Load scanned PDF'}<input type="file" id="scanFile" accept="application/pdf,.pdf" hidden></label></div>
     ${ui.busy ? `<p class="small" id="progText">Reading pages…</p><div class="prog"><div id="progBar"></div></div>` : ''}
     ${sc ? `<p class="small">${esc(sc.file)} · ${sc.pages} pages → <b>${p.papers.length} papers</b>${haveImg ? '' : ' · <b>Reload this PDF to see the papers</b> (scans are not stored in backups)'}</p>` : '<p class="small">Scan the stack 2-sided to a PDF, then load it here. Everything is read on this computer.</p>'}
-    ${flags.length ? '<p class="flag">' + flags.map(esc).join('<br>') + '</p>' : sc ? '<p class="small">Every page found and in order.</p>' : ''}`;
+    ${skipped}
+    ${flags.length ? '<p class="flag">' + flags.map(esc).join('<br>') + '</p>' : sc && !skipped ? '<p class="small">Every page found and in order.</p>' : ''}
+    <div id="fixArea"></div>`;
+  renderFix();
   renderMatch();
 }
 document.addEventListener('change', e => { if (e.target.id === 'scanFile') { const f = e.target.files[0]; e.target.value = ''; if (f) processScan(period(), f); } });
 
-async function processScan(p, file) {
-  if (ui.busy) return; ui.busy = true; renderScans();
-  const key = S.key, imgs = [], papers = [], scanFlags = [], scanMap = [], jobs = [];
-  try {
-    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
-    let cur = null, curImg = null;
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const pt = $('#progText'), pb = $('#progBar');
-      if (pt) pt.textContent = `Reading page ${i} of ${pdf.numPages}…`; if (pb) pb.style.width = (i / pdf.numPages * 100) + '%';
-      const r = await Vision.processPage(await pdf.getPage(i), key);
-      if (r.error) { scanFlags.push(`PDF page ${i}: ${r.error}. It was skipped.`); scanMap.push(null); continue; }
-      if (r.page === 1 || !cur || r.page <= cur.pages[cur.pages.length - 1]) {
-        if (cur && cur.pages.length < key.pageCount) cur.flags.push(`missing page${key.pageCount - cur.pages.length > 1 ? 's' : ''} (has ${cur.pages.join(', ')})`);
-        cur = { pages: [], reads: {}, student: null, flags: [] }; curImg = { name: null, q: {} };
-        papers.push(cur); imgs.push(curImg);
-        if (r.page !== 1) cur.flags.push(`starts at worksheet page ${r.page}; page 1 is missing`);
-      } else if (r.page > cur.pages[cur.pages.length - 1] + 1) cur.flags.push(`worksheet page ${cur.pages[cur.pages.length - 1] + 1} is missing`);
-      cur.pages.push(r.page);
-      scanMap.push({ pi: papers.length - 1, page: r.page, M: r.M });
+// read one aligned page into a paper: name crop, bubbles, answer crops, handwriting jobs
+function addPageTo(key, cur, curImg, pi, r, jobs) {
       if (r.page === key.nameBox.page) { const [x0, y0, x1, y1] = key.nameBox.box; curImg.name = Vision.crop(r.canvas, key, [x0 - 34, y0 - 2, x1 + 40, y1 + 12]); }
-      const pi = papers.length - 1, blankQ = n => ((cur.ocr = cur.ocr || { q: {} }).q[n] = { blank: true });
+      const blankQ = n => ((cur.ocr = cur.ocr || { q: {} }).q[n] = { blank: true });
       if (r.page === key.nameBox.page) { const [x0, y0, x1, y1] = key.nameBox.box, pr = Vision.prep(r.G, key, [x0 + 4, y0, x1, y1], { t: 10, b: 6, l: 0, r: 0 });
         if (pr.ink) jobs.push({ pi, kind: 'name', url: pr.url }); }
       for (const q of key.questions.filter(q => q.page === r.page)) {
@@ -251,13 +250,39 @@ async function processScan(p, file) {
           if (!mine.length) blankQ(q.n); else if (S.readWritten) { mine[mine.length - 1].last = true; jobs.push(...mine); }
         }
       }
+}
+// flags about missing pages, from the pages a paper has
+function pageFlags(pages, total) {
+  const miss = []; for (let n = 1; n <= total; n++) if (!pages.includes(n)) miss.push(n);
+  return miss.length ? [`missing page${miss.length > 1 ? 's' : ''} ${miss.join(', ')}`] : [];
+}
+async function processScan(p, file) {
+  if (ui.busy) return; ui.busy = true; renderScans();
+  const key = S.key, imgs = [], papers = [], scanFlags = [], scanMap = [], jobs = [];
+  try {
+    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    let cur = null, curImg = null;
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const pt = $('#progText'), pb = $('#progBar');
+      if (pt) pt.textContent = `Reading page ${i} of ${pdf.numPages}…`; if (pb) pb.style.width = (i / pdf.numPages * 100) + '%';
+      const r = await Vision.processPage(await pdf.getPage(i), key);
+      if (r.error) { scanFlags.push({ idx: i, msg: r.error }); scanMap.push(null); continue; }
+      if (r.page === 1 || !cur || r.page <= cur.pages[cur.pages.length - 1]) {
+        if (cur && cur.pages.length < key.pageCount) cur.flags.push(`missing page${key.pageCount - cur.pages.length > 1 ? 's' : ''} (has ${cur.pages.join(', ')})`);
+        cur = { pages: [], reads: {}, student: null, flags: [] }; curImg = { name: null, q: {} };
+        papers.push(cur); imgs.push(curImg);
+        if (r.page !== 1) cur.flags.push(`starts at worksheet page ${r.page}; page 1 is missing`);
+      } else if (r.page > cur.pages[cur.pages.length - 1] + 1) cur.flags.push(`worksheet page ${cur.pages[cur.pages.length - 1] + 1} is missing`);
+      cur.pages.push(r.page);
+      scanMap.push({ pi: papers.length - 1, page: r.page, M: r.M });
+      addPageTo(key, cur, curImg, papers.length - 1, r, jobs);
       await new Promise(res => setTimeout(res, 0));
     }
     if (cur && cur.pages.length < key.pageCount && !cur.flags.some(f => f.startsWith('missing'))) cur.flags.push(`missing the last page${key.pageCount - cur.pages.length > 1 ? 's' : ''}`);
     const same = p.scan && p.scan.file === file.name && p.scan.size === file.size && p.papers.length === papers.length;
     if (same) papers.forEach((pp, i) => { pp.student = p.papers[i].student; if (p.papers[i].ocr) pp.ocr = p.papers[i].ocr; });
     else Object.keys(S.grades).forEach(k => { if (k.startsWith(p.id + '|')) delete S.grades[k]; });
-    p.papers = papers; p.scanFlags = scanFlags; p.scanMap = scanMap; p.scan = { file: file.name, size: file.size, pages: pdf.numPages };
+    p.papers = papers; p.scanFlags = []; p.skipped = scanFlags; ui.fix = null; p.scanMap = scanMap; p.scan = { file: file.name, size: file.size, pages: pdf.numPages };
     IMG[p.id] = imgs; PDFS[p.id] = pdf;
     // handwriting jobs: skip anything already read (a reloaded scan keeps its readings)
     const order = { name: 0, fill: 1, line: 2 };
@@ -267,6 +292,79 @@ async function processScan(p, file) {
   } catch (err) { console.error(err); toast('Could not read that PDF.'); }
   ui.busy = false; render();
 }
+
+function guessFor(p, idx) {   // which paper and page a skipped PDF page probably is, from its neighbours
+  const map = p.scanMap || [], prev = map.slice(0, idx - 1).reverse().find(Boolean), next = map.slice(idx).find(Boolean), N = S.key.pageCount;
+  if (prev && next && prev.pi === next.pi) return { paper: prev.pi, page: prev.page + 1 };
+  if (next && next.page > 1 && !(p.papers[next.pi].pages.includes(next.page - 1))) return { paper: next.pi, page: next.page - 1 };
+  if (prev && prev.page < N) return { paper: prev.pi, page: prev.page + 1 };
+  return { paper: 'new', page: 1 };
+}
+async function openFix(idx) {
+  const p = period(); if (!PDFS[p.id]) return;
+  const g = guessFor(p, idx);
+  ui.fix = { idx, paper: g.paper, page: g.page, clicks: [], msg: '', img: await Vision.pageImage(await PDFS[p.id].getPage(idx)) };
+  renderScans(); $('#fixArea')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+function renderFix() {
+  const box = $('#fixArea'), f = ui.fix, p = period(); if (!box) return;
+  if (!f || !p?.papers) { box.innerHTML = ''; return; }
+  const opts = p.papers.map((x, i) => `<option value="${i}"${f.paper === i ? ' selected' : ''}>Paper ${i + 1}${x.student ? ' · ' + esc(studentName(p, i)) : ''} (has page${x.pages.length > 1 ? 's' : ''} ${x.pages.join(', ') || 'none'})</option>`).join('')
+    + `<option value="new"${f.paper === 'new' ? ' selected' : ''}>A new paper (its other pages were skipped too)</option>`;
+  box.innerHTML = `<div class="fixbox"><h3>Fix PDF page ${f.idx}</h3>
+    <div class="row"><label class="small">This page belongs to <select id="fixPaper">${opts}</select></label>
+      <label class="small">Worksheet page <select id="fixPage">${Array.from({ length: S.key.pageCount }, (_, i) => `<option${f.page === i + 1 ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></label></div>
+    <p class="small" id="fixHint">${f.clicks.length ? `${f.clicks.length} of 3 corners clicked. <button class="linkbtn" id="fixClear">Start over</button>` : 'I picked my best guess from the pages around it. Check it against the page below.'}</p>
+    ${f.msg ? `<p class="flag">${esc(f.msg)}</p>` : ''}
+    <div class="row"><button class="btn main" id="fixGo">Use this page</button><button class="btn" id="fixCancel">Cancel</button></div>
+    <div class="fixpic"><canvas id="fixCanvas"></canvas></div></div>`;
+  const c = $('#fixCanvas'); c.width = f.img.width; c.height = f.img.height;
+  const x = c.getContext('2d'); x.drawImage(f.img, 0, 0);
+  x.fillStyle = '#d0342c'; f.clicks.forEach(([cx, cy]) => { x.beginPath(); x.arc(cx, cy, 9, 0, 7); x.fill(); });
+}
+async function applyFix() {
+  const p = period(), f = ui.fix, key = S.key; if (!f) return;
+  const page = f.page, paper = f.paper;
+  if (paper !== 'new' && p.papers[paper].pages.includes(page)) { f.msg = `Paper ${paper + 1} already has page ${page}. Pick a different paper or page.`; return renderFix(); }
+  let found;
+  if (f.clicks.length) {
+    if (f.clicks.length < 3) { f.msg = 'Click all three corner marks first.'; return renderFix(); }
+    found = {}; f.clicks.forEach(([cx, cy]) => found[(cy < f.img.height / 2 ? 'T' : 'B') + (cx < f.img.width / 2 ? 'L' : 'R')] = [cx, cy]);
+    if (Object.keys(found).length < 3) { f.msg = 'Two clicks landed in the same corner. Start over and click one mark in each of three corners.'; f.clicks = []; return renderFix(); }
+  }
+  f.msg = 'Lining it up…'; renderFix();
+  const r = await Vision.processPage(await PDFS[p.id].getPage(f.idx), key, { page, found });
+  if (r.error) { f.msg = 'I couldn\'t line this page up on my own. Click the three L-shaped corner marks on the page below (the fourth corner has none), then press Use this page.'; f.clicks = []; return renderFix(); }
+  let pi = paper;
+  if (paper === 'new') { p.papers.push({ pages: [], reads: {}, student: null, flags: [] }); (IMG[p.id] = IMG[p.id] || []).push({ name: null, q: {} }); pi = p.papers.length - 1; }
+  const cur = p.papers[pi], img = (IMG[p.id][pi] = IMG[p.id][pi] || { name: null, q: {} }), jobs = [];
+  addPageTo(key, cur, img, pi, r, jobs);
+  cur.pages.push(page); cur.pages.sort((a, b) => a - b); cur.flags = pageFlags(cur.pages, key.pageCount);
+  p.scanMap[f.idx - 1] = { pi, page, M: r.M };
+  p.skipped = (p.skipped || []).filter(s => s.idx !== f.idx); ui.fix = null;
+  (OCR.jobs[p.id] = OCR.jobs[p.id] || []).push(...jobs);
+  save(); render(); toast(`PDF page ${f.idx} added to paper ${pi + 1} as page ${page}`); setTimeout(() => runOCR(p.id), 50);
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.dataset.fixpg) openFix(+t.dataset.fixpg);
+  if (t.id === 'fixGo') applyFix();
+  if (t.id === 'fixCancel') { ui.fix = null; renderScans(); }
+  if (t.id === 'fixClear') { ui.fix.clicks = []; ui.fix.msg = ''; renderFix(); }
+});
+document.addEventListener('click', e => {
+  if (e.target.id !== 'fixCanvas' || !ui.fix) return;
+  const c = e.target, b = c.getBoundingClientRect(), f = ui.fix;
+  if (f.clicks.length >= 3) return;
+  f.clicks.push([(e.clientX - b.left) * c.width / b.width, (e.clientY - b.top) * c.height / b.height]);
+  const x = c.getContext('2d'); x.fillStyle = '#d0342c'; const [cx, cy] = f.clicks[f.clicks.length - 1]; x.beginPath(); x.arc(cx, cy, 9, 0, 7); x.fill();
+  const h = $('#fixHint'); if (h) h.innerHTML = `${f.clicks.length} of 3 corners clicked. <button class="linkbtn" id="fixClear">Start over</button>`;
+});
+document.addEventListener('change', e => {
+  if (!ui.fix) return;
+  if (e.target.id === 'fixPaper') ui.fix.paper = e.target.value === 'new' ? 'new' : +e.target.value;
+  if (e.target.id === 'fixPage') ui.fix.page = +e.target.value;
+});
 
 function renderMatch() {
   const p = period(), area = $('#matchArea');
@@ -364,7 +462,7 @@ function renderGrade() {
     const bands = q.type === 'written' && sg?.hitLines?.length ? lineBands(q, sg.hitLines) : '';
     return `<div class="tile ${col}${i === ui.sel ? ' sel' : ''}" tabindex="0" data-i="${i}">${n > 1 ? `<span class="x">×${n}</span>` : ''}<div class="who">${n > 1 ? n + ' students' : esc(studentName(p, pi))}</div>
       ${img ? `<div class="hw"><img alt="Answer to question ${q.n}" src="${img}">${bands}</div>` : '<p class="small">Scan not loaded</p>'}
-      <div class="foot">${foot}${done && g.cm.length ? `<span class="cm">${g.cm.length} comment${g.cm.length > 1 ? 's' : ''}</span>` : ''}</div></div>`;
+      <div class="foot">${foot}${commentsOf(g).length ? `<span class="cm">${commentsOf(g).length} comment${commentsOf(g).length > 1 ? 's' : ''}</span>` : ''}</div></div>`;
   }).join('') : `<p class="empty">Nothing in this pile.${ui.filter === 'rev' ? ' Every answer on this question is settled.' : ''}</p>`;
   renderDetail();
 }
@@ -378,8 +476,28 @@ function renderDetail() {
     <p class="small">${sg ? (q.type === 'mc' ? 'Bubble reading: ' : 'Suggestion: ' + LV[sg.lvl][0] + '. ') + esc(sg.why) : 'No automatic reading for this question yet.'}</p>
     <div class="lv">${[1, 0.5, 0].map(v => `<button data-l="${v}" class="${lvl === v ? 'on' : ''}">${LV[v][0]}<br><span class="small">${f2(q.pts * v)}</span></button>`).join('')}</div>
     ${q.type === 'written' ? '<button class="btn" id="nc" style="width:100%">Not complete sentences <kbd>C</kbd></button>' : ''}${fix}
-    <h3 style="margin-top:12px">Comments for the paper</h3>
-    <div class="cbank">${S.comments.slice(0, 9).map((c, i) => `<button data-c="${i}" class="${g?.cm.includes(i) ? 'on' : ''}">${i < 6 ? `<kbd>${i + 1}</kbd>` : ''}${esc(c)}</button>`).join('')}</div>`;
+    <h3 style="margin-top:12px">Comments on this answer</h3>
+    <div class="cbank">${S.comments.map((c, i) => `<button data-c="${i}" class="${g?.cm.includes(c) ? 'on' : ''}">${i < 6 ? `<kbd>${i + 1}</kbd>` : ''}${esc(c)}</button>`).join('')}
+      ${(g?.cm || []).filter(c => !S.comments.includes(c)).map(c => `<button data-ct="${esc(c)}" class="on" title="No longer in your list. Click to remove.">${esc(c)}</button>`).join('')}</div>
+    <button class="linkbtn" id="editBank">${ui.editBank ? 'Done editing the list' : 'Edit list'}</button>
+    ${ui.editBank ? `<textarea id="commentsBox" rows="7">${esc(S.comments.join('\n'))}</textarea>
+      <p class="small">One comment per line. The first six get number keys; comment 1 is the one the C key adds. Comments you already gave stay as they are.</p>` : ''}
+    <label class="small" for="ownC" style="display:block;margin-top:10px">Your own comment${gr.members.length > 1 ? ` (goes to all ${gr.members.length} papers)` : ''}</label>
+    <input id="ownC" maxlength="60" autocomplete="off" value="${esc(g?.own || '')}" placeholder="Type a comment for this answer">
+    <div class="row between"><span class="small" id="ownCount">${(g?.own || '').length} / 60</span><button class="btn" id="ownSave"${g?.own ? '' : ' disabled'}>Save to list</button></div>
+    <div class="lanepv" id="ownPv">${lanePreview(g?.own || '')}</div>
+    <h3 style="margin-top:12px">Overall note for the paper</h3>
+    ${gr.members.length > 1 ? '<p class="small">Select one paper to add a note.</p>' : `<input id="paperNote" maxlength="70" autocomplete="off" value="${esc(noteOf(p.id, pi))}" placeholder="e.g. Great improvement!">
+      <p class="small"><span id="noteCount">${noteOf(p.id, pi).length} / 70</span> · Prints across the top of page 1, above the Name line.</p>`}`;
+}
+// how a custom comment wraps in the teacher lane (Helvetica 6 pt in a lane about 0.6" wide)
+function lanePreview(t) {
+  if (!t || !S.key) return '';
+  const [x0, x1] = S.key.teacherLane, w = x1 - x0 - 6, c = lanePreview.c || (lanePreview.c = document.createElement('canvas').getContext('2d'));
+  c.font = '6px Helvetica, Arial, sans-serif'; const lines = []; let line = '';
+  for (const word of t.split(' ')) { const s = line ? line + ' ' + word : word; if (c.measureText(s).width > w && line) { lines.push(line); line = word; } else line = s; }
+  if (line) lines.push(line);
+  return '<span class="small">In the margin:</span>' + lines.map(l => `<div>${esc(l)}</div>`).join('');
 }
 const curGroup = () => items()[ui.sel];
 function setLevel(lvl) {
@@ -397,12 +515,12 @@ function notComplete() {
   const p = period(), q = Q()[ui.qi], gr = curGroup(); if (!gr || q.type !== 'written') return;
   gr.members.forEach(pi => {
     const g = gset(p.id, pi, q.n), sg = suggestion(q, p.papers[pi]), cur = g.lvl !== null ? g.lvl : sg ? sg.lvl : 1;
-    g.lvl = cur === 1 ? 0.5 : 0; if (!g.cm.includes(0)) g.cm.push(0);
+    g.lvl = cur === 1 ? 0.5 : 0; if (S.comments[0] && !g.cm.includes(S.comments[0])) g.cm.push(S.comments[0]);
   });
   toast('Dropped one level · comment added'); save(); maybeAdvance(); render(); followSel();
 }
 function toggleComment(c) {
-  const p = period(), q = Q()[ui.qi], gr = curGroup(); if (!gr) return;
+  const p = period(), q = Q()[ui.qi], gr = curGroup(); if (!gr || !c) return;
   const on = grade(p.id, gr.members[0], q.n)?.cm.includes(c);
   gr.members.forEach(pi => {
     const g = gset(p.id, pi, q.n), at = g.cm.indexOf(c);
@@ -421,7 +539,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'Enter') { const gr = V[ui.sel], sg = gr && suggestion(q, p.papers[gr.members[0]]); if (sg) { e.preventDefault(); setLevel(sg.lvl); } return; }
   else if (/^[fhn]$/i.test(k)) { e.preventDefault(); setLevel({ f: 1, h: 0.5, n: 0 }[k.toLowerCase()]); return; }
   else if (/^c$/i.test(k)) { e.preventDefault(); notComplete(); return; }
-  else if (/^[1-6]$/.test(k)) { e.preventDefault(); toggleComment(+k - 1); return; }
+  else if (/^[1-6]$/.test(k)) { e.preventDefault(); toggleComment(S.comments[+k - 1]); return; }
   else return;
   e.preventDefault(); render();
   const s = $('.tile.sel'); if (s) { s.focus({ preventScroll: true }); if (!ui.toTop) s.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
@@ -451,9 +569,61 @@ function renderReport() {
   }).join('');
   renderScale();
 }
+const today = () => new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+// what one paper earned, question by question
+function paperSummary(p, pi) {
+  const tp = totPts(), pts = paperScore(p.id, pi), pc = tp ? pts / tp * 100 : 0, missed = [], half = [], comments = []; let waiting = 0;
+  const marks = Q().map(q => {
+    const lvl = effective(p.id, pi, q);
+    if (lvl === null) waiting++; else if (lvl === 0) missed.push({ n: q.n, ans: ansText(q) }); else if (lvl === 0.5) half.push({ n: q.n, ans: ansText(q) });
+    commentsOf(grade(p.id, pi, q.n)).forEach(t => comments.push({ n: q.n, text: t }));
+    return lvl;
+  });
+  return { pts: f2(pts), pc: pc.toFixed(1), letter: letter(pc), marks, missed, half, comments, pending: waiting, note: noteOf(p.id, pi) };
+}
+function reportFor(p) {
+  const papers = p.papers || [], rows = [];
+  for (const s of sortedRoster(p.roster)) {
+    const pi = papers.findIndex(x => x.student === s.id);
+    if (pi < 0) { rows.push({ name: showName(s), missing: true }); continue; }
+    const r = paperSummary(p, pi); rows.push({ ...r, name: showName(s), missed: r.missed.map(m => m.n), half: r.half.map(m => m.n) });
+  }
+  papers.forEach((x, pi) => { if (!x.student) { const r = paperSummary(p, pi); rows.push({ ...r, name: `Paper ${pi + 1} (no name matched)`, missed: r.missed.map(m => m.n), half: r.half.map(m => m.n) }); } });
+  const classPct = Q().map(q => { const v = papers.map((x, pi) => effective(p.id, pi, q)).filter(x => x !== null); return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length * 100) : null; });
+  return { name: p.name, rows, classPct: papers.length ? classPct : [] };
+}
+async function downloadReport(all) {
+  const list = all ? S.periods.filter(p => p.roster.length) : [period()];
+  if (!S.key || !list[0]) return toast('Load a key and add a period first.');
+  try {
+    const bytes = await Reports.classReport({ title: S.key.title, date: today(), sortLabel: 'names ' + SORT_LABEL[S.nameSort], questions: Q().map(q => q.n), total: f2(totPts()), periods: list.map(reportFor) });
+    download(bytes, `${all ? 'All periods' : list[0].name} - report - ${S.key.title}.pdf`, 'application/pdf'); toast('Report saved to your downloads');
+  } catch (err) { console.error(err); toast('Could not make the report.'); }
+}
+async function downloadSlips() {
+  const p = period(); if (!S.key || !p?.papers?.length) return toast('Load this period\'s scan first.');
+  const short = (p.name.match(/\d+/) || [p.name.slice(0, 3)])[0];
+  let order = p.papers.map((x, pi) => pi);
+  if (S.slipOrder === 'name') { const rank = new Map(sortedRoster(p.roster).map((s, i) => [s.id, i])); order.sort((a, b) => (rank.get(p.papers[a].student) ?? 1e9) - (rank.get(p.papers[b].student) ?? 1e9) || a - b); }
+  const slips = order.map(pi => { const st = p.roster.find(s => s.id === p.papers[pi].student), r = paperSummary(p, pi);
+    return { ...r, name: st ? showName(st) : `Paper ${pi + 1}`, tag: `P${short} #${String(pi + 1).padStart(2, '0')}`, title: `${S.key.title}  ·  ${p.name}`, score: r.pts, total: f2(totPts()) }; });
+  try { download(await Reports.gradeSlips(slips, showAns()), `${p.name} - grade slips - ${S.key.title}.pdf`, 'application/pdf'); toast('Grade slips saved to your downloads'); }
+  catch (err) { console.error(err); toast('Could not make the grade slips.'); }
+}
+document.addEventListener('click', e => {
+  const id = e.target.closest('button')?.id;
+  if (id === 'repOne') downloadReport(false);
+  if (id === 'repAll') downloadReport(true);
+  if (id === 'dlSlips') downloadSlips();
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'slipOrder') { S.slipOrder = e.target.value; save(); }
+  if (e.target.id === 'showAns' && S.key) { S.key.showAns = e.target.checked; save(); renderPrint(); toast(e.target.checked ? 'Correct answers will print on missed questions' : 'Correct answers will not print'); }
+});
+
 function renderScale() {
   $('#scale').innerHTML = S.scale.map(([l, m], i) => `<label>${esc(l)}<input type="number" data-sc="${i}" value="${m}"${l === 'F' ? ' disabled' : ''}></label>`).join('');
-  if (document.activeElement !== $('#commentsBox')) $('#commentsBox').value = S.comments.join('\n');
+
 }
 
 /* ---------------- backup ---------------- */
@@ -474,6 +644,7 @@ if (S.notes.load2 === undefined) S.notes.load2 = 'Face up, right way up, first p
 if (!S.readerModel) S.readerModel = 'standard';
 if (S.readWritten === undefined) S.readWritten = true;
 if (S.ocrV !== 2) { S.periods.forEach(p => (p.papers || []).forEach(pp => delete pp.ocr)); S.ocrV = 2; }
+fixComments();
     Object.keys(IMG).forEach(k => delete IMG[k]); Object.keys(PDFS).forEach(k => delete PDFS[k]); ui.pid = S.periods[0]?.id || null; ui.qi = 0; ui.sel = 0; save(); render();
     toast('Backup loaded. Reload each period\'s scan PDF in step 2 to see the papers.');
   } catch { toast('That file is not a Scan & Grade backup.'); }
@@ -493,13 +664,22 @@ document.addEventListener('click', e => {
   if (t.id === 'acceptAll') { const p = period(), q = Q()[ui.qi]; p.papers.forEach((pp, pi) => { const g = gset(p.id, pi, q.n), sg = suggestion(q, pp); if (g.lvl === null && sg) g.lvl = sg.lvl; }); toast('Bubble readings accepted'); save(); maybeAdvance(); render(); return followSel(); }
   if (t.classList.contains('tile')) { ui.sel = +t.dataset.i; return renderGrade(); }
   if (t.dataset.l !== undefined) return setLevel(+t.dataset.l);
-  if (t.dataset.c !== undefined) return toggleComment(+t.dataset.c);
+  if (t.dataset.c !== undefined) return toggleComment(S.comments[+t.dataset.c]);
+  if (t.dataset.ct !== undefined) return toggleComment(t.dataset.ct);
+  if (t.id === 'editBank') { ui.editBank = !ui.editBank; renderDetail(); if (ui.editBank) $('#commentsBox')?.focus(); return; }
+  if (t.id === 'ownSave') { const v = $('#ownC')?.value.trim(); if (v && !S.comments.includes(v)) { S.comments.push(v); save(); toast('Added to your comment list'); } else if (v) toast('Already in your list'); return renderDetail(); }
   if (t.id === 'nc') return notComplete();
 });
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'auto') { S.auto = t.checked; return save(); }
   if (t.id === 'commentsBox') { const lines = t.value.split('\n').map(x => x.trim()).filter(Boolean); if (lines.length) { S.comments = lines; save(); } return; }
+  if (t.id === 'ownC') {
+    const p = period(), q = Q()[ui.qi], gr = curGroup(); if (!gr) return; const v = t.value.replace(/\s+/g, ' ').trimStart();
+    gr.members.forEach(pi => { const g = gset(p.id, pi, q.n); if (v.trim()) g.own = v.trim(); else delete g.own; });
+    $('#ownCount').textContent = v.length + ' / 60'; $('#ownPv').innerHTML = lanePreview(v.trim()); $('#ownSave').disabled = !v.trim(); save(); return;
+  }
+  if (t.id === 'paperNote') { const p = period(), gr = curGroup(); if (!gr || gr.members.length > 1) return; setNote(p.id, gr.members[0], t.value.trim()); $('#noteCount').textContent = t.value.length + ' / 70'; save(); return; }
   if (t.dataset.sc !== undefined) { const v = parseFloat(t.value); if (!isNaN(v)) { S.scale[+t.dataset.sc][1] = v; save(); renderReport(); } return; }
   if (t.dataset.i === undefined || !S.key) return;
   const q = Q()[+t.dataset.i], k = t.dataset.k;
@@ -509,7 +689,7 @@ document.addEventListener('input', e => {
   else if (k === 'full' || k === 'half') { const v = parseInt(t.value); if (!isNaN(v)) q[k] = v; }
   save(); $('#keyTotal').textContent = 'Total: ' + f2(totPts()) + ' points'; renderHeader();
 });
-document.addEventListener('change', e => { if (e.target.dataset.k === 'answer') render(); });
+document.addEventListener('change', e => { if (e.target.dataset.k === 'answer') render(); if (['ownC', 'paperNote', 'commentsBox'].includes(e.target.id) && ui.tab === 'grade') { const id = e.target.id; setTimeout(() => { if (document.activeElement?.id !== id) renderGrade(); }, 0); } });
 
 /* ---------------- handwriting reading (Phase 3) ---------------- */
 const OCR = { busy: null, jobs: {}, done: 0, total: 0 };
@@ -603,10 +783,10 @@ function markData(p, pi) {
   for (const q of Q()) {
     const lvl = effective(p.id, pi, q); if (lvl === null) continue;
     const g = grade(p.id, pi, q.n);
-    marks[q.n] = { lvl, ptsText: num((q.pts || 0) * lvl), comments: (g?.cm || []).map(i => S.comments[i]).filter(Boolean) };
+    marks[q.n] = { lvl, ptsText: num((q.pts || 0) * lvl), comments: commentsOf(g), ans: lvl < 1 && showAns() ? ansText(q) : '' };
   }
   const short = (p.name.match(/\d+/) || [p.name.slice(0, 3)])[0];
-  return { marks, score: f2(pts), letter: letter(tp ? pts / tp * 100 : 0), tagFor: page => `P${short} #${String(pi + 1).padStart(2, '0')} pg${page}` };
+  return { marks, score: f2(pts), letter: letter(tp ? pts / tp * 100 : 0), note: noteOf(p.id, pi), tagFor: page => `P${short} #${String(pi + 1).padStart(2, '0')} pg${page}` };
 }
 function entryFor(p, m) { if (!m) return null; const d = markData(p, m.pi); return { M: m.M, page: m.page, data: { ...d, tag: d.tagFor(m.page) } }; }
 function sheetsFor(p) {
@@ -650,6 +830,9 @@ function renderPrint() {
     ${unmatched ? `<p class="small">${unmatched} paper${unmatched > 1 ? 's are' : ' is'} not matched to a name. Marks still print; only the report needs names.</p>` : ''}${odd}
     <ol class="steps">${steps}
     </ol>
+    <label class="small check"><input type="checkbox" id="showAns"${showAns() ? ' checked' : ''}> Show the correct answer on missed multiple-choice and fill-in questions <span class="small">(saved for this assignment; turn off for tests)</span></label>
+    <div class="row"><button class="btn" id="dlSlips">Grade slips (PDF)</button><select id="slipOrder" aria-label="Slip order"><option value="stack"${S.slipOrder !== 'name' ? ' selected' : ''}>In stack order</option><option value="name"${S.slipOrder === 'name' ? ' selected' : ''}>By name (${SORT_LABEL[S.nameSort].replace('sorted ', '')})</option></select>
+      <span class="small">If print-back jams: 4 slips per sheet with each student's score and missed questions, to cut and staple.</span></div>
     <div class="row"><button class="btn" id="dlCopies">Marked digital copies (.zip)</button><span class="small">One PDF per student: the scan with marks on it, for absent students or Google Classroom.${PDFS[p.id] ? '' : ' Reload the scan in step 2 first.'}</span></div>`;
   $('#pvWrap').hidden = !PDFS[p.id];
   if (PDFS[p.id]) drawPreview();

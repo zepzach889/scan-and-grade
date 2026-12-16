@@ -139,16 +139,28 @@ const Vision = (() => {
     }
     return best / Math.max(1, bg);
   }
-  function readTicks(G, key) {
+  // the 13 tick darkness values along the page-ID row
+  function tickVals(G, key) {
     const t = key.ticks, H = key.pageSize[1], L = levels(G), vals = [];
     for (let i = 0; i < 13; i++) vals.push(boxDark(G, L.bg, (t.x0 + i * t.step + t.w / 2) * S, (H - t.y - t.h / 2) * S, t.w * S * 0.25, t.h * S * 0.25));
-    const mx = Math.max(...vals);
-    if (mx < 0.1) return null;
-    const bits = vals.map(v => v > 0.45 * mx ? 1 : 0);
+    return vals;
+  }
+  // guard ticks (0, 1, 12) are always printed: judge the others against them, not against the darkest spot
+  function readTicks(G, key) {
+    const vals = tickVals(G, key), guards = [vals[0], vals[1], vals[12]].sort((a, b) => a - b), on = guards[1];
+    if (on < 0.1) return null;
+    const bits = vals.map(v => v > 0.5 * on ? 1 : 0);
     if (!(bits[0] && bits[1] && bits[12])) return null;
     const page = bits[2] * 8 + bits[3] * 4 + bits[4] * 2 + bits[5];
     const code = bits.slice(6, 12).reduce((a, b) => a * 2 + b, 0);
     return { page, code };
+  }
+  const expectBits = (page, code) => [1, 1, (page >> 3) & 1, (page >> 2) & 1, (page >> 1) & 1, page & 1, ...[5, 4, 3, 2, 1, 0].map(i => (code >> i) & 1), 1];
+  // how well the tick row matches a given page and code (0..13), for pages fixed by hand
+  function tickMatch(G, key, page) {
+    const vals = tickVals(G, key), mx = Math.max(...vals); if (mx < 0.08) return 0;
+    const want = expectBits(page, key.code);
+    return vals.reduce((a, v, i) => a + ((v > 0.45 * mx ? 1 : 0) === want[i] ? 1 : 0), 0);
   }
 
   function crop(canvas, key, box, pad = 6) {
@@ -191,26 +203,63 @@ const Vision = (() => {
   }
   const MIN_MARK = 0.07;
 
-  // Render + align one PDF page. Returns {page, flipped, canvas} or {error}
-  async function processPage(pdfPage, key) {
+  const combos = ks => {   // corner subsets to try: all found corners first, then each set of 3, then each pair
+    const out = [ks];
+    if (ks.length === 4) for (let i = 0; i < 4; i++) out.push(ks.filter((_, j) => j !== i));
+    if (ks.length >= 3) for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) out.push([ks[i], ks[j]]);
+    return out;
+  };
+  async function render(pdfPage) {
     const vp = pdfPage.getViewport({ scale: S });
     const scan = document.createElement('canvas'); scan.width = Math.round(vp.width); scan.height = Math.round(vp.height);
     await pdfPage.render({ canvasContext: scan.getContext('2d', { willReadFrequently: true }), viewport: vp }).promise;
-    const G = smooth(grayOf(scan)), found = findBrackets(G, key, S);
-    for (const h of HYP) {
-      const ks = Object.keys(h.map).filter(k => found[k]);
-      if (ks.length < 2) continue;
-      const exp = expected(key, h.side);
-      const src = ks.map(k => found[k]), dst = ks.map(k => exp[h.map[k]]);
-      const M = ks.length >= 3 ? solveAffine(src.slice(0, 3), dst.slice(0, 3)) : solveSimilarity(src, dst);
-      if (!M) continue;
-      const canvas = warp(scan, M, key), CG = smooth(grayOf(canvas)), id = readTicks(CG, key);
-      if (!id || id.code !== key.code || id.page < 1 || id.page > key.pageCount) continue;
-      if ((id.page % 2 === 1) !== (h.side === 'front')) continue;
-      return { page: id.page, flipped: !!h.flipped, canvas, G: CG, corners: ks.length, M: M.map(v => +v.toFixed(6)) };
-    }
-    return { error: Object.keys(found).length < 2 ? 'Could not find the corner marks' : 'Could not read the page ID' };
+    return scan;
   }
+  function result(scan, M, key, page, h, n) {
+    const canvas = warp(scan, M, key), raw = grayOf(canvas);
+    return { page, flipped: !!h.flipped, canvas, G: smooth(raw, 1), corners: n, M: M.map(v => +v.toFixed(6)) };
+  }
+  // Render + align one PDF page. Returns {page, flipped, canvas, G, M} or {error, reason}.
+  // opt.page: the worksheet page, chosen by hand. opt.found: corner points clicked by hand (scan pixels).
+  async function processPage(pdfPage, key, opt = {}) {
+    const scan = await render(pdfPage);
+    const found = opt.found || findBrackets(smooth(grayOf(scan)), key, S);
+    let reason = Object.keys(found).length < 2 ? 'corners' : 'id', other = null, best = null;
+    for (const h of HYP) {
+      if (opt.page && (opt.page % 2 === 1) !== (h.side === 'front')) continue;
+      const all = Object.keys(h.map).filter(k => found[k]);
+      if (all.length < 2) continue;
+      const exp = expected(key, h.side);
+      for (const ks of combos(all)) {
+        const src = ks.map(k => found[k]), dst = ks.map(k => exp[h.map[k]]);
+        const M = ks.length >= 3 ? solveAffine(src.slice(0, 3), dst.slice(0, 3)) : solveSimilarity(src, dst);
+        if (!M || Math.abs(Math.hypot(M[0], M[1]) - 1) > 0.15) continue;   // a scan is never far from actual size
+        const CG = smooth(grayOf(warp(scan, M, key)));
+        if (opt.page) {   // fixed by hand: keep the alignment whose ID row fits best
+          const sc = tickMatch(CG, key, opt.page);
+          // prefer alignments that use more corner marks, then the best-fitting ID row
+          if (!best || ks.length * 100 + sc > best.n * 100 + best.sc) best = { sc, M, h, n: ks.length };
+          continue;
+        }
+        const id = readTicks(CG, key);
+        if (!id) continue;
+        if (id.code !== key.code) { other = id.code; reason = 'other'; continue; }
+        if (id.page < 1 || id.page > key.pageCount) { reason = 'range'; other = id.page; continue; }
+        if ((id.page % 2 === 1) !== (h.side === 'front')) continue;
+        return result(scan, M, key, id.page, h, ks.length);
+      }
+    }
+    if (opt.page && best && (best.sc >= 10 || best.n >= 3 || opt.found)) return result(scan, best.M, key, opt.page, best.h, best.n);
+    const msg = {
+      corners: 'Could not find the corner marks (a corner may be cut off, folded, or covered)',
+      id: 'Found the corners but could not read the page-ID marks at the bottom right',
+      other: `This page belongs to a different assignment (code ${other}; the loaded key is code ${key.code}). Check that the right key is loaded`,
+      range: `This page says it is page ${other}, but this assignment has ${key.pageCount} pages`,
+    }[reason];
+    return { error: msg, reason };
+  }
+  // a page drawn for clicking: returns the canvas at scan scale
+  async function pageImage(pdfPage) { return render(pdfPage); }
 
   // Calibration: find the solid square dots printed on a blank sheet. Returns centres in points from the top-left.
   async function findDots(pdfPage) {
@@ -293,5 +342,5 @@ const Vision = (() => {
     return { ink: true, url: c.toDataURL('image/png') };
   }
 
-  return { processPage, crop, readBubbles, bubbleValues, findDots, inkIn, prep, DPI, S };
+  return { processPage, pageImage, crop, readBubbles, bubbleValues, findDots, inkIn, prep, DPI, S };
 })();
