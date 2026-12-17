@@ -120,6 +120,34 @@ const noteOf = (pid, pi) => S.grades[gk(pid, pi, 'note')]?.note || '';
 function setNote(pid, pi, t) { const k = gk(pid, pi, 'note'); if (t) S.grades[k] = { lvl: null, cm: [], note: t }; else delete S.grades[k]; }
 // every comment on one answer: bank comments + the teacher's own
 const commentsOf = g => g ? [...(g.cm || []), ...(g.own ? [g.own] : [])] : [];
+/* comment codes: a short code per list comment prints in the margin; the full wording goes in a key at the bottom of the page */
+if (!S.ccodes) S.ccodes = {};
+{ const DEF_CODES = { 'Answer in complete sentences.': 'CS', 'Add evidence from the textbook.': 'EV', 'Explain why, not just what.': 'WHY', 'Check your spelling.': 'SP', 'Answer both parts of the question.': 'BP', 'Great detail!': 'GD' };
+  Object.entries(DEF_CODES).forEach(([t, c]) => { if (!S.ccodes[t]) S.ccodes[t] = c; }); }
+function autoCode(text, taken) {
+  const words = text.replace(/[^A-Za-z0-9 ]/g, ' ').split(/\s+/).filter(w => w && !/^(the|a|an|of|to|and|or|your|you|not|just|from|on|in|for|is|it|be)$/i.test(w));
+  const tries = [words.slice(0, 2).map(w => w[0]).join(''), words.slice(0, 3).map(w => w[0]).join(''), (words[0] || 'C').slice(0, 2), (words[0] || 'C').slice(0, 3)].map(s => s.toUpperCase()).filter(Boolean);
+  for (const t of tries) if (!taken.has(t)) return t;
+  for (let i = 2; ; i++) { const t = (tries[0] || 'C') + i; if (!taken.has(t)) return t; }
+}
+// make sure every comment in the list has a code, and no two list comments share one
+function ensureCodes() {
+  const taken = new Set();
+  S.comments.forEach(t => { const c = S.ccodes[t]; if (c && !taken.has(c)) taken.add(c); else S.ccodes[t] = autoCode(t, taken), taken.add(S.ccodes[t]); });
+}
+ensureCodes();
+const codeFor = t => S.ccodes[t] || (S.ccodes[t] = autoCode(t, new Set(Object.values(S.ccodes))));
+const bankText = () => S.comments.map(t => codeFor(t) + ' = ' + t).join('\n');
+function parseBank(value) {
+  const out = [], codes = {};
+  value.split('\n').map(x => x.trim()).filter(Boolean).forEach(line => {
+    const m = line.match(/^([A-Za-z0-9]{1,4})\s*=\s*(.+)$/), text = (m ? m[2] : line).trim(); if (!text || out.includes(text)) return;
+    out.push(text); if (m) codes[text] = m[1].toUpperCase();
+  });
+  if (!out.length) return false;
+  S.comments = out; out.forEach(t => { if (codes[t]) S.ccodes[t] = codes[t]; else if (!S.ccodes[t]) delete S.ccodes[t]; });
+  ensureCodes(); return true;
+}
 const showAns = () => S.key?.showAns !== false;
 // the correct answer to print beside a missed question (multiple choice and fill-ins only)
 const ansText = q => q.type === 'mc' ? q.answer : q.type === 'fill' ? (q.accept || [])[0] || '' : '';
@@ -201,6 +229,7 @@ function renderSetup() {
   $('#periodList').innerHTML = S.periods.length ? '<div class="plist">' + S.periods.map(p =>
     `<div class="pitem"><span><b>${esc(p.name)}</b> · ${p.roster.length} students${p.papers?.length ? ' · ' + p.papers.length + ' papers scanned' : ''}</span>
      <span><button class="btn" data-editp="${esc(p.id)}">Edit</button> <button class="btn danger" data-delp="${esc(p.id)}">${ui.delAsk === p.id ? 'Click again to delete' : 'Delete'}</button></span></div>`).join('') + '</div>' : '';
+  const cs = $('#commentsSetup'); if (cs && document.activeElement !== cs) cs.value = bankText();
   $('#keyCard').hidden = !S.key;
   if (!S.key) return;
   $('#keyBody').innerHTML = Q().map((q, i) => {
@@ -628,27 +657,31 @@ function renderDetail() {
     <div class="lv">${[1, 0.5, 0].map(v => `<button data-l="${v}" class="${lvl === v ? 'on' : ''}">${LV[v][0]}<br><span class="small">${f2(q.pts * v)}</span></button>`).join('')}</div>
     ${q.type === 'written' ? '<button class="btn" id="nc" style="width:100%">Not complete sentences <kbd>C</kbd></button>' : ''}${fix}
     <h3 style="margin-top:12px">Comments on this answer</h3>
-    <div class="cbank">${S.comments.map((c, i) => `<button data-c="${i}" class="${g?.cm.includes(c) ? 'on' : ''}">${i < 6 ? `<kbd>${i + 1}</kbd>` : ''}${esc(c)}</button>`).join('')}
-      ${(g?.cm || []).filter(c => !S.comments.includes(c)).map(c => `<button data-ct="${esc(c)}" class="on" title="No longer in your list. Click to remove.">${esc(c)}</button>`).join('')}</div>
-    <button class="linkbtn" id="editBank">${ui.editBank ? 'Done editing the list' : 'Edit list'}</button>
-    ${ui.editBank ? `<textarea id="commentsBox" rows="7">${esc(S.comments.join('\n'))}</textarea>
-      <p class="small">One comment per line. The first six get number keys; comment 1 is the one the C key adds. Comments you already gave stay as they are.</p>` : ''}
+    <div class="cbank">${S.comments.map((c, i) => `<button data-c="${i}" class="${g?.cm.includes(c) ? 'on' : ''}">${i < 6 ? `<kbd>${i + 1}</kbd>` : '<span class="kpad"></span>'}<b class="ccode">${esc(codeFor(c))}</b><span>${esc(c)}</span></button>`).join('')}
+      ${(g?.cm || []).filter(c => !S.comments.includes(c)).map(c => `<button data-ct="${esc(c)}" class="on" title="No longer in your list. Click to remove."><span class="kpad"></span><b class="ccode">${esc(codeFor(c))}</b><span>${esc(c)}</span></button>`).join('')}</div>
+    <button class="btn" id="editBank" style="width:100%">${ui.editBank ? 'Done editing the list' : 'Edit comment list'}</button>
+    ${ui.editBank ? `<textarea id="commentsBox" rows="7">${esc(bankText())}</textarea>
+      <p class="small">One per line: <b>code = comment</b> (codes up to 4 letters). The code prints in the margin; the full comment prints at the bottom of the page. The first six get number keys; comment 1 is the one the C key adds.</p>` : ''}
     <label class="small" for="ownC" style="display:block;margin-top:10px">Your own comment${gr.members.length > 1 ? ` (goes to all ${gr.members.length} papers)` : ''}</label>
     <input id="ownC" maxlength="60" autocomplete="off" value="${esc(g?.own || '')}" placeholder="Type a comment for this answer">
     <div class="row between"><span class="small" id="ownCount">${(g?.own || '').length} / 60</span><button class="btn" id="ownSave"${g?.own ? '' : ' disabled'}>Save to list</button></div>
-    <div class="lanepv" id="ownPv">${lanePreview(g?.own || '')}</div>
+    <div class="lanepv" id="ownPv">${lanePreview(g?.own || '', q, g)}</div>
     <h3 style="margin-top:12px">Overall note for the paper</h3>
     ${gr.members.length > 1 ? '<p class="small">Select one paper to add a note.</p>' : `<input id="paperNote" maxlength="70" autocomplete="off" value="${esc(noteOf(p.id, pi))}" placeholder="e.g. Great improvement!">
       <p class="small"><span id="noteCount">${noteOf(p.id, pi).length} / 70</span> · Prints across the top of page 1, above the Name line.</p>`}`;
 }
 // how a custom comment wraps in the teacher lane (Helvetica 6 pt in a lane about 0.6" wide)
-function lanePreview(t) {
+function lanePreview(t, q, g) {
   if (!t || !S.key) return '';
   const [x0, x1] = S.key.teacherLane, w = x1 - x0 - 6, c = lanePreview.c || (lanePreview.c = document.createElement('canvas').getContext('2d'));
   c.font = '6px Helvetica, Arial, sans-serif'; const lines = []; let line = '';
   for (const word of t.split(' ')) { const s = line ? line + ' ' + word : word; if (c.measureText(s).width > w && line) { lines.push(line); line = word; } else line = s; }
   if (line) lines.push(line);
-  return '<span class="small">In the margin:</span>' + lines.map(l => `<div>${esc(l)}</div>`).join('');
+  const room = q ? PrintBack.laneRoom(S.key, q.n) : null;
+  if (room === null) return '<span class="small">In the margin, if it fits (if not, a * and the full comment at the bottom of the page):</span>' + lines.map(l => `<div>${esc(l)}</div>`).join('');
+  const used = ((g?.cm || []).length ? 1 : 0) + (g && g.lvl !== null && g.lvl < 1 && showAns() && ansText(q) ? 1 : 0);
+  if (lines.length > room - used) return '<span class="small">Too long for the margin beside this question, so it prints as <b>*</b> there and in full at the bottom of the page.</span>';
+  return '<span class="small">Fits in the margin:</span>' + lines.map(l => `<div>${esc(l)}</div>`).join('');
 }
 const curGroup = () => items()[ui.sel];
 function setLevel(lvl) {
@@ -820,17 +853,17 @@ document.addEventListener('click', e => {
   if (t.dataset.c !== undefined) return toggleComment(S.comments[+t.dataset.c]);
   if (t.dataset.ct !== undefined) return toggleComment(t.dataset.ct);
   if (t.id === 'editBank') { ui.editBank = !ui.editBank; renderDetail(); if (ui.editBank) $('#commentsBox')?.focus(); return; }
-  if (t.id === 'ownSave') { const v = $('#ownC')?.value.trim(); if (v && !S.comments.includes(v)) { S.comments.push(v); save(); toast('Added to your comment list'); } else if (v) toast('Already in your list'); return renderDetail(); }
+  if (t.id === 'ownSave') { const v = $('#ownC')?.value.trim(); if (v && !S.comments.includes(v)) { S.comments.push(v); ensureCodes(); save(); toast('Added to your comment list'); } else if (v) toast('Already in your list'); return renderDetail(); }
   if (t.id === 'nc') return notComplete();
 });
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'auto') { S.auto = t.checked; return save(); }
-  if (t.id === 'commentsBox') { const lines = t.value.split('\n').map(x => x.trim()).filter(Boolean); if (lines.length) { S.comments = lines; save(); } return; }
+  if (t.id === 'commentsBox' || t.id === 'commentsSetup') { if (parseBank(t.value)) save(); return; }
   if (t.id === 'ownC') {
     const p = period(), q = Q()[ui.qi], gr = curGroup(); if (!gr) return; const v = t.value.replace(/\s+/g, ' ').trimStart();
     gr.members.forEach(pi => { const g = gset(p.id, pi, q.n); if (v.trim()) g.own = v.trim(); else delete g.own; });
-    $('#ownCount').textContent = v.length + ' / 60'; $('#ownPv').innerHTML = lanePreview(v.trim()); $('#ownSave').disabled = !v.trim(); save(); return;
+    $('#ownCount').textContent = v.length + ' / 60'; $('#ownPv').innerHTML = lanePreview(v.trim(), q, grade(p.id, gr.members[0], q.n)); $('#ownSave').disabled = !v.trim(); save(); return;
   }
   if (t.id === 'paperNote') { const p = period(), gr = curGroup(); if (!gr || gr.members.length > 1) return; setNote(p.id, gr.members[0], t.value.trim()); $('#noteCount').textContent = t.value.length + ' / 70'; save(); return; }
   if (t.dataset.sc !== undefined) { const v = parseFloat(t.value); if (!isNaN(v)) { S.scale[+t.dataset.sc][1] = v; save(); renderReport(); } return; }
@@ -842,7 +875,7 @@ document.addEventListener('input', e => {
   else if (k === 'full' || k === 'half') { const v = parseInt(t.value); if (!isNaN(v)) q[k] = v; }
   save(); $('#keyTotal').textContent = 'Total: ' + f2(totPts()) + ' points'; renderHeader();
 });
-document.addEventListener('change', e => { if (e.target.dataset.k === 'answer') render(); if (['ownC', 'paperNote', 'commentsBox'].includes(e.target.id) && ui.tab === 'grade') { const id = e.target.id; setTimeout(() => { if (document.activeElement?.id !== id) renderGrade(); }, 0); } });
+document.addEventListener('change', e => { if (e.target.dataset.k === 'answer') render(); if (e.target.id === 'commentsSetup') { e.target.value = bankText(); return; } if (e.target.id === 'commentsBox') e.target.value = bankText(); if (['ownC', 'paperNote', 'commentsBox'].includes(e.target.id) && ui.tab === 'grade') { const id = e.target.id; setTimeout(() => { if (document.activeElement?.id !== id) renderGrade(); }, 0); } });
 
 /* ---------------- handwriting reading (Phase 3) ---------------- */
 const OCR = { busy: null, jobs: {}, done: 0, total: 0 };
@@ -936,7 +969,7 @@ function markData(p, pi) {
   for (const q of Q()) {
     const lvl = effective(p.id, pi, q); if (lvl === null) continue;
     const g = grade(p.id, pi, q.n);
-    marks[q.n] = { lvl, ptsText: num((q.pts || 0) * lvl), comments: commentsOf(g), ans: lvl < 1 && showAns() ? ansText(q) : '' };
+    marks[q.n] = { lvl, ptsText: num((q.pts || 0) * lvl), comments: [...(g?.cm || []).map(t => ({ code: codeFor(t), text: t })), ...(g?.own ? [{ code: null, text: g.own }] : [])], ans: lvl < 1 && showAns() ? ansText(q) : '' };
   }
   const short = (p.name.match(/\d+/) || [p.name.slice(0, 3)])[0];
   return { marks, score: f2(fs.pts), letter: fs.letter, note: noteOf(p.id, pi),
@@ -961,7 +994,7 @@ function renderPrint() {
   $('#inkSel').value = S.ink; $('#noteLoad').value = (one ? S.notes.load2 : S.notes.load) || ''; $('#noteFlip').value = S.notes.flip || '';
   $$('input[name=pmode]').forEach(x => x.checked = x.value === S.printMode);
   $('#noteLoadLbl').textContent = one ? 'How the stack goes in the main tray' : 'Pass 1: how the stack goes in the main tray';
-  $('#flipWrap').hidden = one; $('#swapWrap').hidden = !one; $('#swapSides').checked = !S.backFirst;
+  $('#flipWrap').hidden = one; $('#holesWrap').hidden = one; $('#holesSet').checked = !!S.holes; $('#swapWrap').hidden = !one; $('#swapSides').checked = !S.backFirst;
   $('#calMode').textContent = one ? 'for one 2-sided job' : 'for two passes';
   $('#calSteps').innerHTML = one ? '<li>Load one blank sheet the way you load worksheets and print both pages as one 2-sided job.</li><li>Scan that sheet 2-sided and load the scan here.</li>'
     : '<li>Print page 1 onto a blank sheet through your normal Pass 1 routine. Flip it your normal way and print page 2 as Pass 2.</li><li>Scan that sheet 2-sided and load the scan here.</li>';
@@ -975,9 +1008,9 @@ function renderPrint() {
       <li>Keep the stack in the order it was scanned and load it in the main tray. ${load ? '<b>' + esc(load) + '</b>' : ''}</li>
       <li><button class="btn main" id="dlDuplex">Print file (PDF)</button> Print it <b>2-sided, flip on long edge</b>, main tray, <b>Actual size / 100%</b>. Everything comes out in the same order it went in.</li>
       <li>Check the first sheet. If the front's marks landed on the back, tick "Fronts and backs came out swapped" for next time.</li>` : `
-      <li>Keep the stack in the order it was scanned. ${load ? '<b>' + esc(load) + '</b>' : ''}</li>
+      <li>Keep the stack in the order it was scanned. ${load ? '<b>' + esc(load) + '</b>' : ''}${duplex && S.holes ? ' <b>Then turn the stack around (still face up) so the holes are on the right and go in last.</b>' : ''}</li>
       <li><button class="btn main" id="dlPass1">${duplex ? 'Pass 1: fronts' : 'Print file'} (PDF)</button> Print it 1-sided from the main tray at <b>Actual size / 100%</b>.</li>
-      ${duplex ? `<li>Without reshuffling, flip the stack. ${S.notes.flip ? '<b>' + esc(S.notes.flip) + '</b>' : ''} Spot-check: the tiny tag at the bottom of each back should show the same paper number (#) as its front.</li>
+      ${duplex ? `<li>Without reshuffling, ${S.holes ? '<b>turn the stack back around</b>, then ' : ''}flip the stack. ${S.notes.flip ? '<b>' + esc(S.notes.flip) + '</b>' : ''} Spot-check: the tiny tag at the bottom of each back should show the same paper number (#) as its front.</li>
       <li><button class="btn main" id="dlPass2">Pass 2: backs (PDF)</button> Same settings. Backs come out in reverse order on purpose.</li>` : ''}`;
   box.innerHTML = `<h2>${esc(p.name)}: ${sheets.length} sheets</h2>
     ${waiting ? `<p class="flag">${waiting} answer${waiting > 1 ? 's are' : ' is'} still waiting for a score. Those questions will print with no mark.</p>` : '<p class="small">Every answer is scored.</p>'}
@@ -991,7 +1024,9 @@ function renderPrint() {
   $('#pvWrap').hidden = !PDFS[p.id];
   if (PDFS[p.id]) drawPreview();
 }
-async function drawPreview() {
+let pvChain = Promise.resolve();
+function drawPreview() { pvChain = pvChain.then(drawPreviewNow, drawPreviewNow); return pvChain; }
+async function drawPreviewNow() {
   const p = period(), map = (p.scanMap || []).filter(Boolean); if (!map.length || !PDFS[p.id]) return;
   ui.pv = Math.max(0, Math.min(map.length - 1, ui.pv || 0));
   const m = map[ui.pv], e = entryFor(p, m), idx = p.scanMap.indexOf(m) + 1;
@@ -1009,7 +1044,7 @@ async function makeDuplex() {
 async function makePass(side) {
   const p = period(), { sheets } = sheetsFor(p);
   try {
-    const bytes = await PrintBack.buildPass(S.key, sheets, side, S.calib, S.ink);
+    const bytes = await PrintBack.buildPass(S.key, sheets, side, S.calib, S.ink, side === 'front' && !!S.holes);
     download(bytes, `${p.name} - ${side === 'front' ? 'Pass 1 fronts' : 'Pass 2 backs'} - ${S.key.title}.pdf`, 'application/pdf');
     toast((side === 'front' ? 'Pass 1' : 'Pass 2') + ' saved to your downloads');
   } catch (err) { console.error(err); toast('Could not make the print file.'); }
@@ -1043,6 +1078,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'inkSel') { S.ink = t.value; save(); renderPrint(); }
   if (t.id === 'noteLoad' || t.id === 'noteFlip') { S.notes[t.id === 'noteFlip' ? 'flip' : S.printMode === 'duplex' ? 'load2' : 'load'] = t.value.trim(); save(); renderPrint(); }
   if (t.name === 'pmode') { S.printMode = t.value; ui.calibNotes = ''; save(); renderPrint(); }
+  if (t.id === 'holesSet') { S.holes = t.checked; save(); renderPrint(); toast(t.checked ? 'Fronts will print rotated. Load the stack turned around for Pass 1.' : 'Fronts will print the normal way'); }
   if (t.id === 'swapSides') { S.backFirst = !t.checked; save(); renderPrint(); toast(t.checked ? 'Fronts will be printed first' : 'Backs will be printed first'); }
   if (t.id === 'calFile') {
     const f = t.files[0]; t.value = ''; if (!f) return;

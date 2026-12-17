@@ -82,7 +82,7 @@ textarea{resize:vertical}
 .badge{font-weight:700;border-radius:5px;padding:1px 7px;white-space:nowrap}
 .badge.l1{background:#e6f3ea;color:#2f7d4f}.badge.l5{background:#fff3d6;color:#8a5a10}.badge.l0{background:#fbe7e4;color:#b8322a}
 .cm{font-size:11px;color:#8e3b23}
-.side{display:grid;gap:12px;position:sticky;top:calc(var(--hdr,0px) + 10px)}
+.side{display:grid;gap:12px;align-content:start;position:sticky;top:calc(var(--hdr,0px) + 10px);max-height:calc(100vh - var(--hdr,0px) - 20px);overflow:auto;overscroll-behavior:contain}
 .keys{display:grid;grid-template-columns:auto 1fr;gap:5px 10px;font-size:13px;align-items:center}
 kbd{font:600 12px Poppins,sans-serif;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 7px;background:var(--bg);white-space:nowrap;text-align:center}
 .lv{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0}
@@ -151,3 +151,6 @@ label.radio{display:flex;gap:6px;align-items:center;margin:0 12px 0 0}
 #kindRow .small{white-space:nowrap}
 .filelist{margin:.2em 0 .6em 1.4em;padding:0}
 .filelist li{margin:0}
+.cbank .ccode{font:700 11px Poppins,sans-serif;color:var(--terra);min-width:2.6em;padding-top:2px}
+.cbank .kpad{display:inline-block;width:27px;flex:none}
+#commentsSetup{font-size:13px}

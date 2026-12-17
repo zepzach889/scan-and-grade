@@ -24,29 +24,46 @@ const PrintBack = (() => {
     return lines;
   }
   function layoutPage(key, page, data, font, bold) {
-    const H = key.pageSize[1], [lx0, lx1] = key.teacherLane, lc = (lx0 + lx1) / 2, laneW = lx1 - lx0 - 6, items = [];
+    const H = key.pageSize[1], W = key.pageSize[0], [lx0, lx1] = key.teacherLane, lc = (lx0 + lx1) / 2, laneW = lx1 - lx0 - 6, items = [];
     const qs = key.questions.filter(q => q.page === page);
     // blanks that share a printed line get one compact row of numbered marks ("7 ✓  8 ✗") instead of full marks
     const rows = {};
     qs.forEach(q => { const k = Math.round((H - q.box[3]) / 4); (rows[k] = rows[k] || []).push(q); });
     const tops = Object.values(rows).map(r => H - r[0].box[3]).sort((a, b) => a - b);
     const nextTop = y => tops.find(t => t > y + 1) ?? H - 0.95 * IN;
-    // answer + comment lines under a mark, cut off before the next question's mark
-    const notes = (qTop, y, list) => {
-      const room = Math.max(1, Math.floor((nextTop(qTop) - y - 2) / 7)), out = [];
+    // the key at the bottom of the page: what each code means, and custom comments too long for the margin
+    const keyCodes = new Map(), keyStars = [];
+    const lineSet = list => { const out = [];
       for (const [txt, b] of list) {
         // the correct answer stays on one line: shrink it to fit the lane (down to 4.5 pt) before wrapping
         const w = b ? bold.widthOfTextAtSize(safe(txt), 6.5) : 0;
         if (b && w > laneW && 6.5 * laneW / w >= 4.5) { out.push([safe(txt), true, 6.5 * laneW / w]); continue; }
         for (const l of wrap(b ? bold : font, txt, b ? 6.5 : 6, laneW)) out.push([l, b, b ? 6.5 : 6]);
       }
-      if (out.length > room) {   // not enough room before the next question: end with "..." (the slips and report have the full text)
+      return out; };
+    // answer + comment codes + custom comments under a mark, cut off before the next question's mark
+    // entries: [text, bold] or { own, n, prefix } for a custom comment (becomes * + key entry if it does not fit)
+    const notes = (qTop, y, list) => {
+      const room = Math.max(1, Math.floor((nextTop(qTop) - y - 2) / 7));
+      let out = lineSet(list.map(e => Array.isArray(e) ? e : [e.prefix + e.own, false]));
+      if (out.length > room) {
+        out = lineSet(list.map(e => Array.isArray(e) ? e : [e.prefix + '*', false]));
+        list.forEach(e => { if (!Array.isArray(e)) keyStars.push([e.n, e.own]); });
+      }
+      if (out.length > room) {   // still too much: end with "..." (the slips and report have the full text)
         const keep = out.slice(0, room), last = keep[room - 1];
         let t = last[0]; const f = last[1] ? bold : font;
         while (t.length > 1 && f.widthOfTextAtSize(t + '...', last[2]) > laneW) t = t.slice(0, -1);
-        keep[room - 1] = [t.trimEnd() + '...', last[1], last[2]]; out.length = 0; out.push(...keep);
+        keep[room - 1] = [t.trimEnd() + '...', last[1], last[2]]; out = keep;
       }
       if (out.length) items.push({ k: 'lines', x: lx0 + 3, y, lines: out });
+    };
+    const commentEntries = (m, n, prefix) => {
+      const codes = m.comments.filter(c => c.code), own = m.comments.filter(c => !c.code), list = [];
+      codes.forEach(c => keyCodes.set(c.code, c.text));
+      if (codes.length) list.push([prefix + codes.map(c => c.code).join(' '), false]);
+      own.forEach(c => list.push({ own: c.text, n, prefix }));
+      return list;
     };
     for (const r of Object.values(rows)) if (r.length > 1) {
       const sorted = r.sort((a, b) => a.box[0] - b.box[0]);
@@ -57,7 +74,7 @@ const PrintBack = (() => {
       const extra = [];
       sorted.forEach(q => { const m = data.marks[q.n]; if (!m) return;
         if (m.ans) extra.push([q.n + ': Ans: ' + m.ans, true]);
-        m.comments.forEach(c => extra.push([q.n + ': ' + c, false])); });
+        extra.push(...commentEntries(m, q.n, q.n + ': ')); });
       notes(H - r[0].box[3], y + Math.ceil(list.length / 2) * 9 + 1, extra);
     }
     const shared = new Set(Object.values(rows).filter(r => r.length > 1).flat().map(q => q.n));
@@ -65,8 +82,15 @@ const PrintBack = (() => {
       const m = data.marks[q.n]; if (!m) return;
       const top = H - q.box[3];
       items.push({ k: 'mark', lvl: m.lvl, x: lc - 9, y: top + 8, pts: m.ptsText });
-      notes(top, top + 21, [...(m.ans ? [['Ans: ' + m.ans, true]] : []), ...m.comments.map(c => [c, false])]);
+      notes(top, top + 21, [...(m.ans ? [['Ans: ' + m.ans, true]] : []), ...commentEntries(m, q.n, '')]);
     });
+    if (keyCodes.size || keyStars.length) {
+      // up to 3 lines in the bottom margin, between the last question and the footer, clear of the corner brackets
+      const x0 = 0.72 * IN, maxW = W - 1.44 * IN, parts = [...[...keyCodes].sort((a, b) => a[0].localeCompare(b[0])).map(([c, t]) => c + ' = ' + t), ...keyStars.map(([n, t]) => '* ' + n + ' = ' + t)];
+      let lines = wrap(font, 'Comments:  ' + parts.join('     '), 6, maxW);
+      if (lines.length > 3) { lines = lines.slice(0, 3); let t = lines[2]; while (t.length > 1 && font.widthOfTextAtSize(t + '...', 6) > maxW) t = t.slice(0, -1); lines[2] = t.trimEnd() + '...'; }
+      items.push({ k: 'lines', x: x0, y: H - 0.95 * IN + 8, lines: lines.map(l => [l, false, 6]) });
+    }
     if (page === key.gradeBox.page && data.score) {
       const [gx0, gy0, gx1] = key.gradeBox.box, base = H - (gy0 + 13);
       items.push({ k: 'text', s: data.score, x: gx0 + 0.6 * IN, y: base, size: 13, bold: true, align: 'right' });
@@ -127,7 +151,9 @@ const PrintBack = (() => {
 
   /* ---------- print-back passes ----------
      sheets: [{ front: entry|null, back: entry|null }] in stack order; entry = { M, page, data } */
-  async function buildPass(key, sheets, side, calib, color) {
+  // rotate: the stack goes through turned around (180°), e.g. so hole-punched edges go in last.
+  // The copier's correction is measured in the copier's own frame, so it is applied in that frame, then the page is turned.
+  async function buildPass(key, sheets, side, calib, color, rotate = false) {
     const doc = await PDFDocument.create(), [font, bold] = await fonts(doc), [W, H] = key.pageSize;
     const Cinv = inv(calib[side]), col = hex(color);
     const list = side === 'front' ? sheets : sheets.slice().reverse();
@@ -135,10 +161,24 @@ const PrintBack = (() => {
       const page = doc.addPage([W, H]), e = sh[side];
       if (!e) continue;   // blank page keeps the stack in step
       const Minv = inv(e.M);
-      const place = (x, y) => { const [px, py] = toPaper(Minv, x, y); return ap(Cinv, px, py); };
+      const place = rotate
+        ? (x, y) => { const [px, py] = toPaper(Minv, x, y), [dx, dy] = ap(Cinv, W - px, H - py); return [W - dx, H - dy]; }
+        : (x, y) => { const [px, py] = toPaper(Minv, x, y); return ap(Cinv, px, py); };
       drawItems(layoutPage(key, e.page, e.data, font, bold), place, pdfBackend(page, font, bold, col, H));
     }
-    return doc.save();
+    if (!rotate) return doc.save();
+    const out = await PDFDocument.create(), pages = await out.embedPdf(await doc.save(), doc.getPageIndices());
+    for (const ep of pages) out.addPage([W, H]).drawPage(ep, { x: W, y: H, width: W, height: H, rotate: PDFLib.degrees(180) });
+    return out.save();
+  }
+  // how many 7 pt lines fit in the margin under question n's mark (null for blanks that share a line)
+  function laneRoom(key, n) {
+    const H = key.pageSize[1], q = key.questions.find(x => x.n === n); if (!q) return null;
+    const rows = {}; key.questions.filter(x => x.page === q.page).forEach(x => { const k = Math.round((H - x.box[3]) / 4); (rows[k] = rows[k] || []).push(x); });
+    if (rows[Math.round((H - q.box[3]) / 4)].length > 1) return null;
+    const tops = Object.values(rows).map(r => H - r[0].box[3]).sort((a, b) => a - b), top = H - q.box[3];
+    const next = tops.find(t => t > top + 1) ?? H - 0.95 * IN;
+    return Math.max(1, Math.floor((next - top - 21 - 2) / 7));
   }
 
   /* one 2-sided job: each sheet's two pages back to back (order chosen by the caller) */
@@ -227,5 +267,5 @@ const PrintBack = (() => {
     return { calib: out, notes };
   }
 
-  return { buildPass, buildDuplex, digitalCopy, preview, calibrationSheet, measureCalibration, safe, wrap, fonts };
+  return { buildPass, laneRoom, buildDuplex, digitalCopy, preview, calibrationSheet, measureCalibration, safe, wrap, fonts };
 })();

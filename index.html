@@ -71,6 +71,11 @@
       <p class="small">Edits regrade every paper. Keywords and thresholds are stored now and used when the handwriting reader arrives in Phase 3.</p>
       <div class="tbl scroll"><table><thead><tr><th>#</th><th>Type</th><th>Points</th><th>Answer / accepted / keywords</th><th>Full at</th><th>Half at</th></tr></thead><tbody id="keyBody"></tbody></table></div>
     </div>
+    <div class="card">
+      <h2>Comment list</h2>
+      <p class="small">One per line: <b>code = comment</b> (codes up to 4 letters), e.g. <b>CS = Answer in complete sentences.</b> The code prints in the margin beside the question and the full comment prints in a key at the bottom of that page. The first six get number keys on the Grade tab; comment 1 is the one the C key adds.</p>
+      <textarea id="commentsSetup" rows="7"></textarea>
+    </div>
     <details class="card">
       <summary>Start a new assignment</summary>
       <p class="small">Clears the key, scans, name matches and grades on this computer. Rosters are kept. Save a backup first if you might need this one again.</p>
@@ -166,6 +171,7 @@
           <input id="noteLoad" placeholder="e.g. Face up, top edge toward me">
           <div id="flipWrap"><label class="small" for="noteFlip">Pass 2: how I flip the stack</label>
           <input id="noteFlip" placeholder="e.g. Turn it over like a book page"></div>
+          <label class="small check" id="holesWrap"><input type="checkbox" id="holesSet"> My paper is hole-punched: print the fronts rotated (holes go in last)</label>
           <label class="small check" id="swapWrap"><input type="checkbox" id="swapSides"> Fronts and backs came out swapped (print fronts first instead)</label>
           <label class="small" for="inkSel">Mark color</label>
           <select id="inkSel"><option value="#b8322a">Red</option><option value="#1f4e9c">Blue</option><option value="#222222">Black</option></select>
