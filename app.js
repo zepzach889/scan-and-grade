@@ -15,6 +15,29 @@ let S = (() => { try { const s = JSON.parse(localStorage.getItem(STORE)); return
 const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch { } };
 const IMG = {};   // period id -> [{ name, q: { n: dataURL } }]  (rebuilt from the scan, never saved)
 const PDFS = {};  // period id -> the loaded scan (for previews and digital copies; never saved)
+const FILES = {}; // period id -> the scan files picked this session (never saved)
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+// several scanned PDFs read as one stack, in file-name order (the order the copier numbers them)
+async function openStack(files) {
+  const docs = [];
+  for (const f of files) docs.push(await pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise);
+  const starts = []; let n = 0; docs.forEach(d => { starts.push(n); n += d.numPages; });
+  const locate = i => { let k = docs.length - 1; while (k > 0 && starts[k] >= i) k--; return { k, j: i - starts[k] }; };
+  return { numPages: n, docs, locate, getPage: i => { const { k, j } = locate(i); return docs[k].getPage(j); } };
+}
+// which file and page a stack page is, in words
+function where(p, idx) {
+  const fs = p.scan?.files;
+  if (!fs || fs.length < 2) return `PDF page ${idx}`;
+  let k = 0, j = idx; while (k < fs.length - 1 && j > fs[k].pages) { j -= fs[k].pages; k++; }
+  return `File ${k + 1} (${fs[k].name}), page ${j}`;
+}
+// a stable label for one scanned page: file name, size and page within that file (old single-file scans included)
+function srcKeys(scan) {
+  const fs = scan?.files || (scan?.file ? [{ name: scan.file, size: scan.size, pages: scan.pages }] : []), out = [];
+  fs.forEach(f => { for (let j = 1; j <= f.pages; j++) out.push(f.name + '|' + f.size + '|' + j); });
+  return out;
+}
 // Default copier correction, measured from the Dec 7 print-over test (where a mark aimed at x,y actually lands)
 const DEF_CALIB = { front: [0.95596, -0.00043, 0.0045, 0.96554, 11.94849, 15.48719], back: [0.95758, -0.00158, -0.00241, 0.96867, 18.85237, 13.8368], source: 'Dec 7 print-over test' };
 // One 2-sided job: measured from the Dec 8 2-sided test (backs print first with the stack loaded face up)
@@ -101,6 +124,19 @@ const showAns = () => S.key?.showAns !== false;
 // the correct answer to print beside a missed question (multiple choice and fill-ins only)
 const ansText = q => q.type === 'mc' ? q.answer : q.type === 'fill' ? (q.accept || [])[0] || '' : '';
 const paperScore = (pid, pi) => Q().reduce((a, q) => a + (q.pts || 0) * (effective(pid, pi, q) || 0), 0);
+// 3.8: regular assignments never go below 50% F; tests below 60% can be retaken
+const isTest = () => S.key ? (S.key.kind ? S.key.kind === 'test' : /\b(test|assessment|quiz)\b/i.test(S.key.title || '')) : false;
+function retakeText() {
+  const d = S.key?.retakeBy; if (!d) return 'Retake eligible';
+  const [y, m, dd] = d.split('-').map(Number);
+  return 'Retake by ' + new Date(y, m - 1, dd).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+}
+// the grade that goes in the gradebook, plus what was actually earned
+function finalScore(pid, pi) {
+  const tp = totPts(), raw = paperScore(pid, pi), rawPc = tp ? raw / tp * 100 : 0, test = isTest();
+  const floored = !test && tp > 0 && rawPc < 50, pts = floored ? tp * 0.5 : raw, pc = floored ? 50 : rawPc;
+  return { raw, pts, pc, letter: letter(pc), floored, retake: test && rawPc < 60 };
+}
 
 /* ---------------- rosters ---------------- */
 // "Last, First" splits at the comma; "First Last" uses the last word as the last name
@@ -176,7 +212,16 @@ function renderSetup() {
     return `<tr><td>${q.n}</td><td style="white-space:nowrap">${typeName(q)}</td><td><input class="num" type="number" step="0.01" min="0" data-k="pts" data-i="${i}" value="${f2(q.pts)}"></td><td>${a}</td>${th}</tr>`;
   }).join('');
   $('#keyTotal').textContent = 'Total: ' + f2(totPts()) + ' points';
+  const t = isTest();
+  $('#kindRow').innerHTML = `<span class="small"><b>This assignment is a</b></span>
+    <label class="radio"><input type="radio" name="akind" value="regular"${t ? '' : ' checked'}> Regular assignment <span class="small">(lowest grade 50% F)</span></label>
+    <label class="radio"><input type="radio" name="akind" value="test"${t ? ' checked' : ''}> Test <span class="small">(retake below 60%)</span></label>
+    ${t ? `<label class="small">Retake by <input type="date" id="retakeBy" value="${esc(S.key.retakeBy || '')}"></label>` : ''}`;
 }
+document.addEventListener('change', e => {
+  if (e.target.name === 'akind' && S.key) { S.key.kind = e.target.value; save(); render(); toast(e.target.value === 'test' ? 'Set as a test: scores below 60% get a retake note' : 'Set as a regular assignment: lowest grade is 50% F'); }
+  if (e.target.id === 'retakeBy' && S.key) { S.key.retakeBy = e.target.value; save(); }
+});
 $('#keyFile').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
@@ -185,7 +230,7 @@ $('#keyFile').addEventListener('change', async e => {
     const changed = S.key && (S.key.title !== k.title || S.key.code !== k.code);
     if (!k.questions.some(q => q.pts)) k.questions.forEach(q => q.pts = 100 / k.questions.length);
     S.key = k;
-    if (changed) { S.grades = {}; S.periods.forEach(p => { p.papers = []; p.scan = null; delete IMG[p.id]; }); toast('New key loaded. Old scans and grades were cleared.'); }
+    if (changed) { S.grades = {}; S.periods.forEach(p => { p.papers = []; p.scan = null; delete IMG[p.id]; delete FILES[p.id]; }); toast('New key loaded. Old scans and grades were cleared.'); }
     else toast('Key loaded: ' + k.title);
     save(); render();
   } catch (err) { toast('That file is not a Scan & Grade key file.'); }
@@ -209,7 +254,7 @@ $('#split').addEventListener('click', () => { Q().forEach(q => q.pts = 100 / Q()
 $('#resetAsk').addEventListener('click', () => $('#resetConfirm').hidden = false);
 $('#resetNo').addEventListener('click', () => $('#resetConfirm').hidden = true);
 $('#resetYes').addEventListener('click', () => {
-  S.key = null; S.grades = {}; S.periods.forEach(p => { p.papers = []; p.scan = null; delete IMG[p.id]; });
+  S.key = null; S.grades = {}; S.periods.forEach(p => { p.papers = []; p.scan = null; delete IMG[p.id]; delete FILES[p.id]; });
   $('#resetConfirm').hidden = true; save(); render(); toast('Assignment cleared. Rosters kept.');
 });
 
@@ -219,12 +264,16 @@ function renderScans() {
   if (!S.key || !p) { $('#scanCard').innerHTML = '<p class="empty">Load a key and add a period in Setup first.</p>'; $('#matchArea').innerHTML = ''; return; }
   const sc = p.scan, haveImg = !!IMG[p.id];
   const flags = (p.papers || []).flatMap((pp, i) => pp.flags.map(f => `Paper ${i + 1}: ${f}`)).concat(p.scanFlags || []);
-  const skipped = (p.skipped || []).map(s => `<div class="skip"><span class="flag">PDF page ${s.idx}: ${esc(s.msg)}. It was skipped.</span>
+  const skipped = (p.skipped || []).map(s => `<div class="skip"><span class="flag">${esc(where(p, s.idx))}: ${esc(s.msg)}. It was skipped.</span>
       ${PDFS[p.id] ? `<button class="btn" data-fixpg="${s.idx}">Fix this page</button>` : '<span class="small">Reload the scan to fix it.</span>'}</div>`).join('');
+  const fs = sc ? (sc.files || [{ name: sc.file, pages: sc.pages }]) : [], live = !!FILES[p.id]?.length && haveImg;
+  const pick = (id, label, main) => `<label class="btn${main ? ' main' : ''}">${label}<input type="file" id="${id}" accept="application/pdf,.pdf" multiple hidden></label>`;
   $('#scanCard').innerHTML = `<div class="row between"><h2>${esc(p.name)} scan</h2>
-    <label class="btn main">${sc ? 'Load a different scan' : 'Load scanned PDF'}<input type="file" id="scanFile" accept="application/pdf,.pdf" hidden></label></div>
+    <div class="row">${!sc ? pick('scanFile', 'Load scanned PDFs', true) : live ? pick('scanAdd', 'Add more scans', true) + pick('scanFile', 'Start over with new scans') : pick('scanFile', fs.length > 1 ? 'Reload the scan files' : 'Reload the scan', true)}</div></div>
     ${ui.busy ? `<p class="small" id="progText">Reading pages…</p><div class="prog"><div id="progBar"></div></div>` : ''}
-    ${sc ? `<p class="small">${esc(sc.file)} · ${sc.pages} pages → <b>${p.papers.length} papers</b>${haveImg ? '' : ' · <b>Reload this PDF to see the papers</b> (scans are not stored in backups)'}</p>` : '<p class="small">Scan the stack 2-sided to a PDF, then load it here. Everything is read on this computer.</p>'}
+    ${sc ? `<p class="small">${fs.length > 1 ? fs.length + ' files' : esc(fs[0].name)} · ${sc.pages} pages → <b>${p.papers.length} papers</b>${haveImg ? '' : ` · <b>Reload ${fs.length > 1 ? 'all ' + fs.length + ' files' : 'this PDF'} to see the papers</b> (scans are not stored in backups). Your names and grades come back.`}</p>
+      ${fs.length > 1 ? `<ol class="small filelist">${fs.map(f => `<li>${esc(f.name)} · ${f.pages} pages</li>`).join('')}</ol>` : ''}`
+      : '<p class="small">Scan the stack 2-sided to PDF, then load it here. If the copier made several files, pick them all at once (hold Ctrl, or Cmd on a Mac). They are read in file-name order as one stack. Everything is read on this computer.</p>'}
     ${(p.scanNotes || []).map(t => `<p class="small">${esc(t)}</p>`).join('')}
     ${skipped}
     ${flags.length ? '<p class="flag">' + flags.map(esc).join('<br>') + '</p>' : sc && !skipped ? '<p class="small">Every page found and in order.</p>' : ''}
@@ -232,7 +281,19 @@ function renderScans() {
   renderFix();
   renderMatch();
 }
-document.addEventListener('change', e => { if (e.target.id === 'scanFile') { const f = e.target.files[0]; e.target.value = ''; if (f) processScan(period(), f); } });
+document.addEventListener('change', e => {
+  const id = e.target.id; if (id !== 'scanFile' && id !== 'scanAdd') return;
+  const p = period(), picked = [...e.target.files].filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf'); e.target.value = '';
+  if (!picked.length) return;
+  let files = picked;
+  if (id === 'scanAdd') {
+    const have = FILES[p.id] || [], sig = f => f.name + '|' + f.size, old = new Set(have.map(sig));
+    const added = picked.filter(f => !old.has(sig(f)));
+    if (!added.length) { toast('Those files are already in this stack.'); return; }
+    files = have.concat(added);
+  }
+  processScan(p, files.slice().sort(byName));
+});
 
 // read one aligned page into a paper: name crop, bubbles, answer crops, handwriting jobs
 function addPageTo(key, cur, curImg, pi, r, jobs) {
@@ -270,11 +331,16 @@ async function readKnown(pdf, idx, key, page, scanMap) {
   const Ms = nearbyMs(scanMap, idx, page);
   return Ms.length ? Vision.processPage(pg, key, { page, Ms }) : r;
 }
-async function processScan(p, file, mode = 'position') {
+async function processScan(p, files, mode = 'position', opened = null) {
   if (ui.busy && mode === 'position') return; ui.busy = true; renderScans();
   const key = S.key, N = key.pageCount, imgs = [], papers = [], scanFlags = [], jobs = [], notes = [];
   try {
-    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise, n = pdf.numPages, scanMap = new Array(n).fill(null);
+    let pdf = opened;
+    if (!pdf) {
+      try { pdf = await openStack(files); }
+      catch (err) { console.error(err); toast('Could not open one of those PDFs.'); ui.busy = false; render(); return; }
+    }
+    const n = pdf.numPages, scanMap = new Array(n).fill(null);
     // Position mode: the stack goes through in order, so PDF page i is worksheet page ((i-1) % N) + 1 of paper floor((i-1) / N).
     // The page-ID marks only double-check it. If they disagree, the stack isn't in order: read again by the ID marks.
     if (mode === 'position' && n % N !== 0) mode = 'id';
@@ -292,7 +358,7 @@ async function processScan(p, file, mode = 'position') {
           else retry.push({ i, pi, exp });
           continue;
         }
-        if (r.page !== exp) { ui.busy = false; return processScan(p, file, 'id'); }   // not in stack order
+        if (r.page !== exp) { ui.busy = false; return processScan(p, files, 'id', pdf); }   // not in stack order
         papers[pi].pages.push(exp); scanMap[i - 1] = { pi, page: exp, M: r.M };
         addPageTo(key, papers[pi], imgs[pi], pi, r, jobs);
       } else if (sheets) {
@@ -343,16 +409,33 @@ async function processScan(p, file, mode = 'position') {
       (nb ? ` ${nb === 1 ? 'One was' : nb + ' were'} hard to line up, so ${nb === 1 ? 'its' : 'their'} multiple-choice answers are marked yellow for you to check.` : ' Nothing for you to do.'));
     if (mode === 'id') notes.push('Some sheets were not in the usual order (for example, a sheet went through face-down), so each sheet was placed by its ID marks.');
     papers.forEach(pp => pp.flags = pageFlags(pp.pages, N));
-    const same = p.scan && p.scan.file === file.name && p.scan.size === file.size && p.papers.length === papers.length;
-    if (same) papers.forEach((pp, i) => { pp.student = p.papers[i].student; if (p.papers[i].ocr) pp.ocr = p.papers[i].ocr; });
-    else Object.keys(S.grades).forEach(k => { if (k.startsWith(p.id + '|')) delete S.grades[k]; });
-    p.papers = papers; p.scanFlags = []; p.skipped = scanFlags; p.scanNotes = notes; ui.fix = null; p.scanMap = scanMap; p.scan = { file: file.name, size: file.size, pages: n };
+    // keep names, readings and grades for any paper whose scanned pages were already loaded (a reload, or more files added)
+    const scan = { files: files.map((f, k) => ({ name: f.name, size: f.size, pages: pdf.docs[k].numPages })), pages: n };
+    scan.file = scan.files[0].name;
+    const oldKeys = srcKeys(p.scan), oldOf = {};
+    (p.scanMap || []).forEach((m, i) => { if (m && oldKeys[i] && p.papers?.[m.pi]) oldOf[oldKeys[i]] = m.pi; });
+    const newKeys = srcKeys(scan), used = new Set(), link = {};
+    papers.forEach((pp, pi) => {
+      const votes = {}; scanMap.forEach((m, i) => { if (m && m.pi === pi && oldOf[newKeys[i]] !== undefined) votes[oldOf[newKeys[i]]] = (votes[oldOf[newKeys[i]]] || 0) + 1; });
+      const best = Object.keys(votes).map(Number).filter(o => !used.has(o)).sort((a, b) => votes[b] - votes[a])[0];
+      if (best !== undefined) { used.add(best); link[pi] = best; }
+    });
+    const kept = {}, pre = p.id + '|';
+    Object.entries(link).forEach(([pi, o]) => {
+      const op = p.papers[o]; papers[pi].student = op.student; if (op.ocr) papers[pi].ocr = op.ocr;
+      Object.keys(S.grades).forEach(k => { if (k.startsWith(pre + o + '|')) kept[pre + pi + k.slice((pre + o).length)] = S.grades[k]; });
+    });
+    Object.keys(S.grades).forEach(k => { if (k.startsWith(pre)) delete S.grades[k]; });
+    Object.assign(S.grades, kept);
+    const restored = Object.keys(link).length;
+    FILES[p.id] = files;
+    p.papers = papers; p.scanFlags = []; p.skipped = scanFlags; p.scanNotes = notes; ui.fix = null; p.scanMap = scanMap; p.scan = scan;
     IMG[p.id] = imgs; PDFS[p.id] = pdf;
     // handwriting jobs: skip anything already read (a reloaded scan keeps its readings)
     const order = { name: 0, fill: 1, line: 2 };
     OCR.jobs[p.id] = jobs.filter(j => { const o = papers[j.pi].ocr; return !(o && (j.kind === 'name' ? o.name !== undefined : o.q?.[j.n] !== undefined)); }).sort((x, y) => order[x.kind] - order[y.kind]);
     save(); setTimeout(() => runOCR(p.id), 50);
-    toast(`${papers.length} papers read from ${n} pages` + (same ? '; names and grades restored' : ''));
+    toast(`${papers.length} papers read from ${n} pages` + (files.length > 1 ? ` in ${files.length} files` : '') + (restored ? `; names and grades kept for ${restored === papers.length ? 'all of them' : restored}` : ''));
   } catch (err) { console.error(err); toast('Could not read that PDF.'); }
   ui.busy = false; render();
 }
@@ -391,7 +474,7 @@ function renderFix() {
   const opts = (f.paper === null ? '<option value="" selected disabled>Choose a paper…</option>' : '') + (free.length ? `<optgroup label="Missing page ${pg}">${free.map(i => opt(i)).join('')}</optgroup>` : '')
     + `<optgroup label="Other"><option value="new"${f.paper === 'new' ? ' selected' : ''}>A paper that isn't listed (none of its pages were read)</option></optgroup>`
     + (full.length ? `<optgroup label="Already have page ${pg}">${full.map(i => opt(i, true)).join('')}</optgroup>` : '');
-  box.innerHTML = `<div class="fixbox"><h3>Which paper is PDF page ${f.idx} from?</h3>
+  box.innerHTML = `<div class="fixbox"><h3>Which paper is ${esc(where(p, f.idx))} from?</h3>
     <p class="small">This page was skipped when the scan was read. Look at the page below, choose which worksheet page it is and whose paper it belongs to, then press <b>Use this page</b>.</p>
     <div class="row"><label class="small">1. Worksheet page <select id="fixPage">${Array.from({ length: S.key.pageCount }, (_, i) => `<option${pg === i + 1 ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></label>
       <label class="small">2. Whose paper <select id="fixPaper">${opts}</select></label></div>
@@ -420,7 +503,7 @@ async function applyFix() {
   p.scanMap[f.idx - 1] = { pi, page, M: r.M };
   p.skipped = (p.skipped || []).filter(s => s.idx !== f.idx); ui.fix = null;
   (OCR.jobs[p.id] = OCR.jobs[p.id] || []).push(...jobs);
-  save(); render(); toast(`PDF page ${f.idx} added to paper ${pi + 1} as page ${page}`); setTimeout(() => runOCR(p.id), 50);
+  save(); render(); toast(`${where(p, f.idx)} added to paper ${pi + 1} as page ${page}`); setTimeout(() => runOCR(p.id), 50);
 }
 document.addEventListener('click', e => {
   const t = e.target.closest('button'); if (!t) return;
@@ -623,12 +706,13 @@ function renderReport() {
   const unmatched = papers.filter(x => !x.student).length;
   const waiting = papers.filter((x, pi) => Q().some(q => pending(p.id, pi, q))).length;
   $('#repNote').textContent = [unmatched ? `${unmatched} paper${unmatched > 1 ? 's are' : ' is'} not matched to a name yet (step 2).` : '',
+    isTest() ? `Test: scores below 60% are marked Retake (${retakeText()}).` : 'Regular assignment: scores below 50% are recorded as 50% F (the earned score shows underneath).',
     waiting ? `${waiting} paper${waiting > 1 ? 's have' : ' has'} answers still waiting for you; unscored answers count as 0 for now.` : papers.length ? 'Every paper is fully graded. Type straight down the column.' : 'No scan loaded for this period yet.'].filter(Boolean).join(' ');
   $('#repBody').innerHTML = sortedRoster(p.roster).map(s => {
     const pi = papers.findIndex(x => x.student === s.id);
     if (pi < 0) return `<tr class="miss"><td>${esc(showName(s))}</td><td class="n">—</td><td class="n">—</td><td>—</td><td><span class="st m">Missing</span></td></tr>`;
-    const pts = paperScore(p.id, pi), pc = tp ? pts / tp * 100 : 0, n = Q().filter(q => pending(p.id, pi, q)).length;
-    return `<tr><td>${esc(showName(s))}</td><td class="n">${f2(pts)} / ${f2(tp)}</td><td class="n">${pc.toFixed(1)}</td><td><b>${letter(pc)}</b></td><td>${n ? `<span class="st p">${n} to review</span>` : '<span class="st r">Ready</span>'}</td></tr>`;
+    const fs = finalScore(p.id, pi), n = Q().filter(q => pending(p.id, pi, q)).length;
+    return `<tr><td>${esc(showName(s))}</td><td class="n">${f2(fs.pts)} / ${f2(tp)}${fs.floored ? `<div class="small">earned ${f2(fs.raw)}</div>` : ''}</td><td class="n">${fs.pc.toFixed(1)}</td><td><b>${fs.letter}</b></td><td>${n ? `<span class="st p">${n} to review</span>` : '<span class="st r">Ready</span>'}${fs.retake ? ' <span class="st m">Retake</span>' : ''}</td></tr>`;
   }).join('');
   $('#qa').innerHTML = Q().map(q => {
     const v = papers.map((x, pi) => effective(p.id, pi, q)).filter(x => x !== null);
@@ -640,14 +724,15 @@ function renderReport() {
 const today = () => new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 // what one paper earned, question by question
 function paperSummary(p, pi) {
-  const tp = totPts(), pts = paperScore(p.id, pi), pc = tp ? pts / tp * 100 : 0, missed = [], half = [], comments = []; let waiting = 0;
+  const fs = finalScore(p.id, pi), missed = [], half = [], comments = []; let waiting = 0;
   const marks = Q().map(q => {
     const lvl = effective(p.id, pi, q);
     if (lvl === null) waiting++; else if (lvl === 0) missed.push({ n: q.n, ans: ansText(q) }); else if (lvl === 0.5) half.push({ n: q.n, ans: ansText(q) });
     commentsOf(grade(p.id, pi, q.n)).forEach(t => comments.push({ n: q.n, text: t }));
     return lvl;
   });
-  return { pts: f2(pts), pc: pc.toFixed(1), letter: letter(pc), marks, missed, half, comments, pending: waiting, note: noteOf(p.id, pi) };
+  return { pts: f2(fs.pts), pc: fs.pc.toFixed(1), letter: fs.letter, earned: fs.floored ? f2(fs.raw) : '', retake: fs.retake ? retakeText() : '',
+    marks, missed, half, comments, pending: waiting, note: noteOf(p.id, pi) };
 }
 function reportFor(p) {
   const papers = p.papers || [], rows = [];
@@ -713,7 +798,7 @@ if (!S.readerModel) S.readerModel = 'standard';
 if (S.readWritten === undefined) S.readWritten = true;
 if (S.ocrV !== 2) { S.periods.forEach(p => (p.papers || []).forEach(pp => delete pp.ocr)); S.ocrV = 2; }
 fixComments();
-    Object.keys(IMG).forEach(k => delete IMG[k]); Object.keys(PDFS).forEach(k => delete PDFS[k]); ui.pid = S.periods[0]?.id || null; ui.qi = 0; ui.sel = 0; save(); render();
+    Object.keys(IMG).forEach(k => delete IMG[k]); Object.keys(PDFS).forEach(k => delete PDFS[k]); Object.keys(FILES).forEach(k => delete FILES[k]); ui.pid = S.periods[0]?.id || null; ui.qi = 0; ui.sel = 0; save(); render();
     toast('Backup loaded. Reload each period\'s scan PDF in step 2 to see the papers.');
   } catch { toast('That file is not a Scan & Grade backup.'); }
 });
@@ -847,14 +932,15 @@ Reader.onChoice = c => { S.readerModel = c; save(); renderOCRStatus(); };
 /* ---------------- print back (Phase 2) ---------------- */
 const num = x => String(Math.round(x * 100) / 100);
 function markData(p, pi) {
-  const tp = totPts(), pts = paperScore(p.id, pi), marks = {};
+  const fs = finalScore(p.id, pi), marks = {};
   for (const q of Q()) {
     const lvl = effective(p.id, pi, q); if (lvl === null) continue;
     const g = grade(p.id, pi, q.n);
     marks[q.n] = { lvl, ptsText: num((q.pts || 0) * lvl), comments: commentsOf(g), ans: lvl < 1 && showAns() ? ansText(q) : '' };
   }
   const short = (p.name.match(/\d+/) || [p.name.slice(0, 3)])[0];
-  return { marks, score: f2(pts), letter: letter(tp ? pts / tp * 100 : 0), note: noteOf(p.id, pi), tagFor: page => `P${short} #${String(pi + 1).padStart(2, '0')} pg${page}` };
+  return { marks, score: f2(fs.pts), letter: fs.letter, note: noteOf(p.id, pi),
+    above: fs.retake ? { s: retakeText(), bold: true } : fs.floored ? { s: `Earned ${f2(fs.raw)} · recorded as 50%`, bold: false } : null, tagFor: page => `P${short} #${String(pi + 1).padStart(2, '0')} pg${page}` };
 }
 function entryFor(p, m) { if (!m) return null; const d = markData(p, m.pi); return { M: m.M, page: m.page, data: { ...d, tag: d.tagFor(m.page) } }; }
 function sheetsFor(p) {

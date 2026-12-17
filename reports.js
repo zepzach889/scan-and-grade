@@ -46,7 +46,7 @@ const Reports = (() => {
     for (const per of data.periods) {
       header(per, false);
       for (const r of per.rows) {
-        const sub = r.missing ? '' : [r.missed.length ? 'Missed ' + r.missed.join(', ') : '', r.half.length ? 'Half ' + r.half.join(', ') : '',
+        const sub = r.missing ? '' : [r.retake ? r.retake : '', r.earned ? `Earned ${r.earned} (recorded as 50%)` : '', r.missed.length ? 'Missed ' + r.missed.join(', ') : '', r.half.length ? 'Half ' + r.half.join(', ') : '',
           r.pending ? r.pending + ' not scored yet' : '', r.note ? 'Note: ' + r.note : ''].filter(Boolean).join('  ·  ');
         const subL = !r.missing && sub ? PrintBack.wrap(font, sub, 7.5, W - 2 * M - 12) : [], h = 15 + subL.length * 9.5;
         if (y - h < M + 14) header(per, true);
@@ -55,7 +55,7 @@ const Reports = (() => {
         else {
           txt(pg, font, `${r.pts} / ${data.total}`, M + nameW + 0.62 * IN, y, 8.5, INK, 'right');
           txt(pg, font, r.pc, M + nameW + 1.05 * IN, y, 8.5, INK, 'right');
-          txt(pg, bold, r.letter, M + nameW + 1.12 * IN, y, 9);
+          txt(pg, bold, r.letter + (r.retake ? '  R' : ''), M + nameW + 1.12 * IN, y, 9, r.retake ? BAD : INK);
           r.marks.forEach((lvl, i) => {
             const cx = gx0 + i * cw + cw / 2, sc = Math.min(1, cw / 12);
             if (lvl === null) txt(pg, font, '?', cx, y, 7.5, SOFT, 'center');
@@ -86,6 +86,8 @@ const Reports = (() => {
     const lineList = (s, w) => {
       const L = [], add = (t, f, size, col) => PrintBack.wrap(f, t, size, w).forEach(l => L.push([l, f, size, col]));
       const qs = list => list.map(m => showAnswers && m.ans ? `${m.n} (Ans: ${m.ans})` : String(m.n)).join(', ');
+      if (s.retake) add(s.retake, bold, 11, BAD);
+      if (s.earned) add(`Earned ${s.earned} · recorded as 50%`, font, 9, SOFT);
       if (s.missed.length) add('Missed: ' + qs(s.missed), bold, 9.5, INK);
       if (s.half.length) add('Half credit: ' + qs(s.half), bold, 9.5, INK);
       if (!s.missed.length && !s.half.length && !s.pending) add('Full credit on every question!', bold, 9.5, OK);

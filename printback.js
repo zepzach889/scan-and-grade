@@ -71,6 +71,8 @@ const PrintBack = (() => {
       const [gx0, gy0, gx1] = key.gradeBox.box, base = H - (gy0 + 13);
       items.push({ k: 'text', s: data.score, x: gx0 + 0.6 * IN, y: base, size: 13, bold: true, align: 'right' });
       items.push({ k: 'text', s: data.letter, x: gx1 - 0.24 * IN, y: base, size: 14, bold: true, align: 'center' });
+      // retake note (tests) or earned score (raised to 50%) on one line just above the Grade box
+      if (data.above) items.push({ k: 'text', s: safe(data.above.s), x: gx1, y: H - key.gradeBox.box[3] - 4, size: data.above.bold ? 9 : 7.5, bold: data.above.bold, align: 'right' });
     }
     // overall note: one line across the top margin of the name page, clear of the staple corner and the Grade box
     if (data.note && key.nameBox && page === key.nameBox.page) {

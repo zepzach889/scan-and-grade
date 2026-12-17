@@ -143,3 +143,11 @@ label.radio{display:flex;gap:6px;align-items:center;margin:0 12px 0 0}
 .fixpic{margin-top:10px;max-width:640px;border:1px solid var(--line)}
 .fixpic canvas{display:block;width:100%;height:auto;background:#fff}
 #slipOrder{width:auto}
+/* 3.8 */
+#kindRow{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;margin:6px 0 10px}
+#kindRow label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+#kindRow input[type=radio]{width:auto;margin:0}
+#kindRow input[type=date]{width:auto}
+#kindRow .small{white-space:nowrap}
+.filelist{margin:.2em 0 .6em 1.4em;padding:0}
+.filelist li{margin:0}
