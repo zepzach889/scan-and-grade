@@ -3,6 +3,7 @@
    "paper" = points on the scanned sheet; "print" = where to tell the copier to print. */
 const PrintBack = (() => {
   const { PDFDocument, StandardFonts, rgb } = PDFLib;
+  const BLUE = [0.08, 0.32, 0.78];   // retake note color
   const S = Vision.S, IN = 72;
 
   const inv = ([a, b, c, d, e, f]) => { const det = a * d - b * c; return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det]; };
@@ -95,8 +96,9 @@ const PrintBack = (() => {
       const [gx0, gy0, gx1] = key.gradeBox.box, base = H - (gy0 + 13);
       items.push({ k: 'text', s: data.score, x: gx0 + 0.6 * IN, y: base, size: 13, bold: true, align: 'right' });
       items.push({ k: 'text', s: data.letter, x: gx1 - 0.24 * IN, y: base, size: 14, bold: true, align: 'center' });
-      // retake note (tests) or earned score (raised to 50%) on one line just above the Grade box
-      if (data.above) items.push({ k: 'text', s: safe(data.above.s), x: gx1, y: H - key.gradeBox.box[3] - 4, size: data.above.bold ? 9 : 7.5, bold: data.above.bold, align: 'right' });
+      // retake note (tests, 12 pt blue) or earned score (raised to 50%) on one line above the Grade box,
+      // with about 0.15" of clearance so copier drift cannot push it onto the box
+      if (data.above) items.push({ k: 'text', s: safe(data.above.s), x: gx1, y: H - key.gradeBox.box[3] - 13, size: data.above.bold ? 12 : 7.5, bold: data.above.bold, align: 'right', color: data.above.bold ? BLUE : null });
     }
     // overall note: one line across the top margin of the name page, clear of the staple corner and the Grade box
     if (data.note && key.nameBox && page === key.nameBox.page) {
@@ -127,23 +129,23 @@ const PrintBack = (() => {
           else B.text('½', sx, cy + 3, 8, true, 'center');
         });
       } else if (it.k === 'lines') it.lines.forEach(([l, b, size], i) => B.text(l, x, y + i * 7, size, b, 'left'));
-      else B.text(it.s, x, y, it.size, it.bold, it.align, it.faint);
+      else B.text(it.s, x, y, it.size, it.bold, it.align, it.faint, it.color);
     }
   }
   function pdfBackend(page, font, bold, color, H) {
     return {
       line: (x1, y1, x2, y2, w) => page.drawLine({ start: { x: x1, y: H - y1 }, end: { x: x2, y: H - y2 }, thickness: w, color, lineCap: 1 }),
-      text: (s, x, y, size, isBold, align, faint) => {
+      text: (s, x, y, size, isBold, align, faint, own) => {
         const f = isBold ? bold : font, w = f.widthOfTextAtSize(s, size);
         const dx = align === 'right' ? -w : align === 'center' ? -w / 2 : 0;
-        page.drawText(s, { x: x + dx, y: H - y, size, font: f, color, opacity: faint ? 0.7 : 1 });
+        page.drawText(s, { x: x + dx, y: H - y, size, font: f, color: own ? rgb(...own) : color, opacity: faint ? 0.7 : 1 });
       },
     };
   }
   function canvasBackend(ctx, scale, color) {
     return {
       line: (x1, y1, x2, y2, w) => { ctx.strokeStyle = color; ctx.lineWidth = w * scale; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(x1 * scale, y1 * scale); ctx.lineTo(x2 * scale, y2 * scale); ctx.stroke(); },
-      text: (s, x, y, size, isBold, align) => { ctx.fillStyle = color; ctx.font = `${isBold ? 'bold ' : ''}${size * scale}px Helvetica, Arial, sans-serif`; ctx.textAlign = align; ctx.fillText(s, x * scale, y * scale); },
+      text: (s, x, y, size, isBold, align, faint, own) => { ctx.fillStyle = own ? `rgb(${own.map(v => Math.round(v * 255)).join(',')})` : color; ctx.font = `${isBold ? 'bold ' : ''}${size * scale}px Helvetica, Arial, sans-serif`; ctx.textAlign = align; ctx.fillText(s, x * scale, y * scale); },
     };
   }
 
